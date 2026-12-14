@@ -1,0 +1,3 @@
+{
+  "install": "if command -v apt-get >/dev/null 2>&1 && ! dpkg -s fontconfig libfontconfig1 fonts-dejavu-core >/dev/null 2>&1; then sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends fontconfig libfontconfig1 fonts-dejavu-core; fi && dotnet restore native/Tests/Tests.csproj && dotnet restore native/Mambo/Mambo.csproj -r win-x64"
+}
