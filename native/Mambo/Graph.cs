@@ -1,0 +1,266 @@
+namespace Mambo;
+
+sealed class Graph : Surface
+{
+    public GraphModel Model = new();
+    public GraphMode Mode;
+    public string? Vertex, From;
+    public Edge? Edge;
+    public Action<bool> Updated = _ => { };
+    double FitScale => Math.Min(760 / Model.Width, 480 / Model.Height);
+    double Scale => Math.Max(.01, Math.Min(Bounds.Width / 760, Bounds.Height / 480));
+    public View Actual => new(Center.X + Scale * (View.X - 380), Center.Y + Scale * (View.Y - 240), Scale * View.Scale);
+    protected override double Max => 3;
+    protected override double Min => Math.Min(.45, FitScale);
+    protected override P AnchorFor(P p) => (p - Center) / Scale + new P(380, 240);
+    P start, origin;
+    string? pin;
+    bool pan;
+    readonly DispatcherTimer physics = new() { Interval = TimeSpan.FromMilliseconds(16) };
+    int quiet, frames;
+    public Graph()
+    {
+        Model.Parse(GraphModel.Example);
+        Model.Draft = null;
+        physics.Tick += (_, _) =>
+        {
+            if (!IsEffectivelyVisible || Model.Nodes.Values.All(x => x.Locked))
+            { physics.Stop(); return; }
+            quiet = Model.Tick(pin) < .15 && pin == null ? quiet + 1 : 0;
+            if (quiet >= 20 || ++frames > 520)
+            { physics.Stop(); Change(); }
+            InvalidateVisual();
+        };
+        AttachedToVisualTree += (_, _) => Wake();
+        DetachedFromVisualTree += (_, _) => physics.Stop();
+    }
+    public void Wake()
+    {
+        quiet = frames = 0;
+        if (Model.Nodes.Values.Any(v => !v.Locked) && !physics.IsEnabled)
+            physics.Start();
+    }
+    public void Fit()
+    {
+        SetView(new View((760 - Model.Width * FitScale) / 2, (480 - Model.Height * FitScale) / 2, FitScale));
+    }
+    public void Clear() { Vertex = null; From = null; Edge = null; }
+    public void Refresh(bool sync = false)
+    {
+        if (sync)
+        { if (Model.Error == "") Model.Draft = null; Model.Group(); Wake(); }
+        Change();
+        Updated(sync);
+        InvalidateVisual();
+    }
+    public void Choose(GraphMode mode) { From = null; Mode = mode; Refresh(); Focus(); }
+    public void Remove()
+    {
+        if (Vertex is { } id)
+        {
+            Model.Nodes.Remove(id);
+            Model.Edges.RemoveAll(e => e.A == id || e.B == id);
+            if (id == Model.Root)
+                Model.Root = "";
+        }
+        else if (Edge != null)
+            Model.Edges.RemoveAll(e => ReferenceEquals(e, Edge));
+        Clear();
+        Refresh(true);
+    }
+    public void Colorize(string? color)
+    {
+        if (Vertex != null)
+            Model.Nodes[Vertex] = Model.Nodes[Vertex] with { Tone = color };
+        else if (Edge != null)
+        {
+            int i = Model.Edges.FindIndex(e => ReferenceEquals(e, Edge));
+            if (i >= 0)
+                Model.Edges[i] = Edge = Edge with { Tone = color };
+        }
+        Refresh();
+    }
+    public void ToggleLock(string id)
+    {
+        var node = Model.Nodes[id];
+        Model.Nodes[id] = node with { Locked = !node.Locked, Velocity = default };
+        Wake();
+        Refresh();
+    }
+    public void Add(P at)
+    {
+        if (Model.Nodes.Count >= 100)
+            return;
+        string id = Enumerable.Range(1, 101).Select(n => n.ToString()).First(x => !Model.Nodes.ContainsKey(x));
+        Model.Nodes[id] = new Node(id, Model.Bound(at), Reduced || Model.Tree);
+        Vertex = id;
+        Edge = null;
+        Refresh(true);
+    }
+    LinkCurve Shape(Edge e) => LinkCurve.Of(Model.Nodes[e.A].Position, Model.Nodes[e.B].Position, e, Model.Directed);
+    public void NextElement(bool reverse)
+    {
+        var labels = Model.Nodes.Keys.ToList();
+        int n = labels.Count + Model.Edges.Count;
+        if (n == 0)
+            return;
+        int index = Vertex != null ? labels.IndexOf(Vertex) : Edge != null ? labels.Count + Model.Edges.FindIndex(e => ReferenceEquals(e, Edge)) : -1;
+        index = index < 0 ? (reverse ? n - 1 : 0) : (index + (reverse ? -1 : 1) + n) % n;
+        Vertex = index < labels.Count ? labels[index] : null;
+        Edge = index < labels.Count ? null : Model.Edges[index - labels.Count];
+        Refresh();
+    }
+    public void ActivateSelection()
+    {
+        if (Mode == GraphMode.Delete)
+        {
+            if (Vertex != null || Edge != null)
+                Remove();
+            return;
+        }
+        if (Mode == GraphMode.Edge && Vertex != null && Model.Edges.Count < 400)
+        {
+            if (From == null)
+                From = Vertex;
+            else
+            {
+                Model.Edges.Add(Edge = new Edge(From, Vertex));
+                From = null;
+                Vertex = null;
+                Refresh(true);
+                return;
+            }
+        }
+        if (Vertex == null && Edge == null)
+            From = null;
+        Refresh();
+    }
+    protected override void Start(P at, bool middle, KeyModifiers mods, int clicks)
+    {
+        start = at;
+        var p = Actual.World(at);
+        Node? hit = middle ? null : Model.Nodes.Values.LastOrDefault(v => Len(v.Position - p) < 24);
+        Edge? edge = middle || hit != null ? null : Model.Edges.LastOrDefault(e => Shape(e).Hit(p, 15));
+        if (!middle && Mode == GraphMode.Vertex && hit == null && edge == null)
+        { Add(p); return; }
+        if (!middle)
+        {
+            Vertex = hit?.Label;
+            Edge = edge;
+            if (Mode is GraphMode.Delete or GraphMode.Edge)
+            { ActivateSelection(); return; }
+        }
+        if (Mode == GraphMode.Move || middle)
+        {
+            if (hit != null)
+            {
+                if (clicks == 2)
+                { ToggleLock(hit.Label); return; }
+                pin = hit.Label;
+                origin = hit.Position;
+            }
+            else if (edge == null)
+            { pan = true; origin = new(View.X, View.Y); }
+        }
+        Refresh();
+    }
+    protected override void Move(P at, KeyModifiers mods)
+    {
+        if (pin != null)
+        {
+            Model.Nodes[pin] = Model.Nodes[pin] with { Position = Model.Bound(origin + (at - start) / Actual.Scale), Velocity = default };
+            Wake();
+            InvalidateVisual();
+        }
+        else if (pan)
+        {
+            var offset = origin + (at - start) / Scale;
+            SetView(new View(offset.X, offset.Y, View.Scale));
+        }
+    }
+    protected override void Stop(P at, KeyModifiers mods, bool cancel)
+    {
+        if (!cancel && (pin != null || pan))
+            Move(at, mods);
+        pin = null;
+        pan = false;
+        Change();
+    }
+    internal override Action<SKCanvas> Snapshot()
+    {
+        var size = Bounds.Size;
+        var v = Actual;
+        var nodes = Model.Nodes.Values.ToArray();
+        var links = Model.Edges.Select(e => (curve: Shape(e), edge: e, active: ReferenceEquals(e, Edge))).ToArray();
+        string? chosen = Vertex, pending = From;
+        bool directed = Model.Directed;
+        return c =>
+        {
+            Background(c, size, v, true);
+            c.Save();
+            c.Translate((float)v.X, (float)v.Y);
+            c.Scale((float)v.Scale);
+            using var pen = Ink.Pen(SKColors.White, 2);
+            using var fill = new SKPaint { IsAntialias = true };
+            using var text = new SKPaint
+            {
+                Typeface = Ink.InterBold.Value,
+                IsAntialias = true,
+                TextAlign = SKTextAlign.Center,
+                FakeBoldText = true,
+                TextSize = 13,
+                Color = SKColors.White,
+                SubpixelText = true
+            };
+            var normal = SKColor.Parse("#b5a1dc");
+            var active = SKColor.Parse(Primary);
+            foreach (var link in links)
+            {
+                var shape = link.curve;
+                var edge = link.edge;
+                pen.Color = edge.Tone != null ? Tones.Get(edge.Tone) : link.active ? active : normal;
+                pen.StrokeWidth = link.active ? 3 : 2;
+                using var path = shape.Path();
+                c.DrawPath(path, pen);
+                if (directed)
+                {
+                    var d = shape.End - shape.C2;
+                    d /= Math.Max(.01, Len(d));
+                    var n = new P(-d.Y, d.X);
+                    using var arrow = new SKPath();
+                    arrow.AddPoly([(shape.End + 4 * d).Sk(), (shape.End - 7 * d + n * 5).Sk(), (shape.End - 7 * d - n * 5).Sk()], true);
+                    fill.Color = pen.Color;
+                    c.DrawPath(arrow, fill);
+                }
+                if (edge.Weight != "")
+                {
+                    text.Color = SKColor.Parse("#181427");
+                    text.Style = SKPaintStyle.Stroke;
+                    text.StrokeWidth = 5;
+                    c.DrawText(edge.Weight, (shape.Label + new P(0, 4)).Sk(), text);
+                    text.Color = SKColors.White;
+                    text.Style = SKPaintStyle.Fill;
+                    c.DrawText(edge.Weight, (shape.Label + new P(0, 4)).Sk(), text);
+                }
+            }
+            foreach (var node in nodes)
+            {
+                var p = node.Position.Sk();
+                bool selected = node.Label == chosen, ring = node.Locked || node.Label == pending;
+                pen.Color = node.Tone != null ? Tones.Get(node.Tone) : selected || ring ? active : normal;
+                pen.StrokeWidth = selected ? 3 : 2;
+                if (ring)
+                    c.DrawCircle(p, 26, pen);
+                fill.Color = SKColor.Parse(selected || ring ? "#493370" : "#2c2345");
+                c.DrawCircle(p, 21, fill);
+                if (node.Tone != null)
+                { fill.Color = pen.Color.WithAlpha(87); c.DrawCircle(p, 21, fill); }
+                c.DrawCircle(p, 21, pen);
+                text.TextSize = 16;
+                text.TextSize *= Math.Min(1, 35 / Math.Max(1, text.MeasureText(node.Label)));
+                c.DrawText(node.Label, p.X, p.Y + text.TextSize * .35f, text);
+            }
+            c.Restore();
+        };
+    }
+}

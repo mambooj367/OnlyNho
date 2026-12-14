@@ -1,0 +1,249 @@
+using System.Text.RegularExpressions;
+
+namespace Mambo;
+
+sealed record Node(string Label, P Position, bool Locked = false, string? Tone = null)
+{
+    [JsonIgnore] public P Velocity;
+}
+sealed record Edge(string A, string B, string Weight = "", string? Tone = null)
+{
+    [JsonIgnore] public string Key => A + "\n" + B + "\n" + Weight;
+    [JsonIgnore] public double Bend;
+    [JsonIgnore] public int Loop;
+}
+enum GraphMode { Move, Vertex, Edge, Delete }
+sealed record GraphState(Node[] Nodes, Edge[] Edges, bool Directed, string? Draft, string Root, bool Tree, View View,
+    double Width, double Height, GraphMode Mode, bool ShowData);
+
+sealed class GraphModel
+{
+    public const string Example = "1 2\n1 3\n1 4\n2 3\n2 5\n3 6\n4 6\n5 6\n5 7\n6 7";
+    public Dictionary<string, Node> Nodes = new();
+    public List<Edge> Edges = [];
+    public double Width = 760, Height = 480;
+    public string Root = "";
+    public bool Directed, Tree;
+    public string? Draft;
+    public string Error = "";
+    static readonly Regex ValidLabel = new(@"^[\p{L}\p{N}_-]{1,12}$", RegexOptions.CultureInvariant);
+    public string Source()
+    {
+        var connected = Edges.SelectMany(e => new[] { e.A, e.B }).ToHashSet();
+        string Line(Edge e)
+        {
+            var w = e.Weight;
+            if (w.Any(char.IsWhiteSpace) || (w.StartsWith('"') && w.EndsWith('"')))
+                w = "\"" + w + "\"";
+            return e.A + " " + e.B + (w == "" ? "" : " " + w);
+        }
+        return string.Join("\n", Edges.Select(Line).Concat(Nodes.Keys.Where(x => !connected.Contains(x))));
+    }
+    public bool Parse(string source)
+    {
+        var nodes = new HashSet<string>();
+        var edges = new List<Edge>();
+        var colors = Edges.GroupBy(e => e.Key).ToDictionary(g => g.Key, g => new Queue<string?>(g.Select(e => e.Tone)));
+        int n = 0;
+        Draft = source;
+        bool Fail(string error)
+        { Error = T("Dòng ", "Line ") + n + " · " + error; return false; }
+        if (source.Length > 20000)
+            return Fail(T("Tối đa 20000 ký tự", "Maximum 20000 characters"));
+        foreach (var line in source.Split('\n'))
+        {
+            n++;
+            var words = line.Trim().Split((char[]?)null, 3, StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length == 0)
+                continue;
+            if (!words.Take(2).All(ValidLabel.IsMatch))
+                return Fail(T("Cần u, u v hoặc u v w", "Expected u, u v or u v w"));
+            nodes.Add(words[0]);
+            if (words.Length > 1)
+            {
+                nodes.Add(words[1]);
+                string weight = words.Length == 3 ? words[2] : "";
+                if (weight.Length >= 2 && weight.StartsWith('"') && weight.EndsWith('"'))
+                    weight = weight[1..^1];
+                if (weight.EnumerateRunes().Count() > 18)
+                    return Fail(T("Trọng số tối đa 18 ký tự", "Weights may have 18 characters"));
+                var e = new Edge(words[0], words[1], weight);
+                if (colors.TryGetValue(e.Key, out var queue) && queue.TryDequeue(out var color))
+                    e = e with { Tone = color };
+                edges.Add(e);
+            }
+            if (nodes.Count > 100 || edges.Count > 400)
+                return Fail(T("Tối đa 100 đỉnh và 400 cạnh", "Maximum 100 vertices and 400 edges"));
+        }
+        Error = "";
+        Edges = edges;
+        int index = 0;
+        var next = new Dictionary<string, Node>();
+        foreach (var id in nodes)
+        {
+            double angle = -Math.PI / 2 + index++ * Math.Tau / nodes.Count;
+            double r = nodes.Count == 1 ? 0 : Math.Min(157, 48 + nodes.Count * 12);
+            next[id] = Nodes.GetValueOrDefault(id) ?? new Node(id, new P(380 + Math.Cos(angle) * r * 1.35, 240 + Math.Sin(angle) * r), Reduced);
+        }
+        Nodes = next;
+        Group();
+        return true;
+    }
+    public void Group()
+    {
+        foreach (var pair in Edges.GroupBy(e => string.CompareOrdinal(e.A, e.B) <= 0 ? (e.A, e.B) : (e.B, e.A)))
+        {
+            int n = pair.Count(), i = 0;
+            foreach (var e in pair)
+            {
+                e.Loop = i;
+                e.Bend = (i++ - (n - 1) / 2.0) * 44 * (string.CompareOrdinal(e.A, e.B) <= 0 ? 1 : -1);
+            }
+        }
+    }
+    public P Bound(P p) => new(Math.Clamp(p.X, 26, Width - 26), Math.Clamp(p.Y, 26, Height - 26));
+    public void Lock(bool value)
+    {
+        foreach (var (key, v) in Nodes)
+            Nodes[key] = v with { Locked = value, Velocity = default };
+        if (!value)
+            Tree = false;
+    }
+    public static int Compare(string a, string b)
+    {
+        bool numA = long.TryParse(a, out long i), numB = long.TryParse(b, out long j);
+        if (numA != numB)
+            return numA ? -1 : 1;
+        if (numA && i != j)
+            return i.CompareTo(j);
+        return string.CompareOrdinal(a, b);
+    }
+    public bool Arrange(string root)
+    {
+        if (root.Length > 0 && !Nodes.ContainsKey(root))
+            return false;
+        var sorted = Nodes.Keys.Order(Comparer<string>.Create(Compare)).ToList();
+        if (sorted.Count == 0)
+            return false;
+        Root = root.Length > 0 ? root : sorted[0];
+        var adjacent = Nodes.Keys.ToDictionary(x => x, _ => new HashSet<string>());
+        foreach (var e in Edges)
+        { adjacent[e.A].Add(e.B); adjacent[e.B].Add(e.A); }
+        var visited = new HashSet<string>();
+        int leaf = 0, maxDepth = 0;
+        foreach (var start in sorted.Prepend(Root))
+        {
+            if (!visited.Add(start))
+                continue;
+            var queue = new List<(string name, int depth)> { (start, 0) };
+            var children = new Dictionary<string, List<string>>();
+            for (int k = 0; k < queue.Count; k++)
+            {
+                var (id, depth) = queue[k];
+                children[id] = [];
+                foreach (var other in adjacent[id].Order(Comparer<string>.Create(Compare)))
+                {
+                    if (!visited.Add(other))
+                        continue;
+                    children[id].Add(other);
+                    queue.Add((other, depth + 1));
+                }
+            }
+            double Place(string id, int d)
+            {
+                maxDepth = Math.Max(d, maxDepth);
+                var branches = children[id].Select(x => Place(x, d + 1)).ToArray();
+                double x = branches.Length == 0 ? leaf++ * 112 : (branches[0] + branches[^1]) / 2;
+                Nodes[id] = Nodes[id] with { Position = new(x, d * 114), Locked = true, Velocity = default };
+                return x;
+            }
+            Place(start, 0);
+        }
+        double w = (leaf - 1) * 112, h = maxDepth * 114;
+        Width = Math.Max(760, w + 132);
+        Height = Math.Max(480, h + 132);
+        foreach (var (id, v) in Nodes)
+            Nodes[id] = v with { Position = v.Position + new P((Width - w) / 2, (Height - h) / 2) };
+        Tree = true;
+        return true;
+    }
+    public double Tick(string? pin)
+    {
+        var list = Nodes.Values.ToArray();
+        for (int i = 0; i < list.Length; i++)
+        {
+            var a = list[i];
+            for (int j = i + 1; j < list.Length; j++)
+            {
+                var b = list[j];
+                if (a.Locked && b.Locked)
+                    continue;
+                var d = b.Position - a.Position;
+                if (d == default)
+                    d = new P(.1, .1);
+                double l = Len(d);
+                var f = d * ((3600 / (l * l + 380) + Math.Max(0, 53 - l) * .15) / l);
+                a.Velocity -= f;
+                b.Velocity += f;
+            }
+        }
+        foreach (var edge in Edges)
+        {
+            if (edge.A == edge.B)
+                continue;
+            var a = Nodes[edge.A];
+            var b = Nodes[edge.B];
+            var d = b.Position - a.Position;
+            double l = Math.Max(1, Len(d));
+            var f = d * ((l - 130) * .018 / l);
+            a.Velocity += f;
+            b.Velocity -= f;
+        }
+        double movement = 0;
+        foreach (var node in list)
+        {
+            if (node.Locked || node.Label == pin)
+            { node.Velocity = default; continue; }
+            var v = (node.Velocity + (new P(Width / 2, Height / 2) - node.Position) * .003) * .79;
+            var velocity = new P(Math.Clamp(v.X, -14, 14), Math.Clamp(v.Y, -14, 14));
+            var p = Bound(node.Position + velocity);
+            movement = Math.Max(movement, Len(p - node.Position));
+            Nodes[node.Label] = node with { Position = p, Velocity = velocity };
+        }
+        return movement;
+    }
+}
+
+readonly record struct LinkCurve(P Start, P C1, P C2, P End, P Label, bool Loop)
+{
+    public static LinkCurve Of(P a, P b, Edge e, bool directed)
+    {
+        if (e.A == e.B)
+        {
+            int reach = 54 + e.Loop * 18;
+            return new(a + new P(-15, -15), a + new P(-reach, -reach), a + new P(reach, -reach), a + new P(directed ? 18 : 16, -16),
+                a + new P(0, -(6 * reach + 31) / 8.0), true);
+        }
+        var d = b - a;
+        var center = (a + b) / 2 + new P(-d.Y, d.X) * (e.Bend / Math.Max(1, Len(d)));
+        P Trim(P n, int offset) => n + (center - n) * Math.Min(.9, offset / Math.Max(1, Len(center - n)));
+        return new(Trim(a, 22), center, center, Trim(b, directed ? 27 : 22), (a + 2 * center + b) / 4, false);
+    }
+    public SKPath Path()
+    {
+        var path = new SKPath();
+        path.MoveTo(Start.Sk());
+        if (Loop)
+            path.CubicTo(C1.Sk(), C2.Sk(), End.Sk());
+        else
+            path.QuadTo(C1.Sk(), End.Sk());
+        return path;
+    }
+    public bool Hit(P p, double width)
+    {
+        using var pen = Ink.Pen(SKColors.White, width);
+        using var path = Path();
+        using var hit = pen.GetFillPath(path);
+        return hit.Contains((float)p.X, (float)p.Y);
+    }
+}

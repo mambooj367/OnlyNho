@@ -1,0 +1,14 @@
+global using Avalonia;
+global using Avalonia.Controls;
+global using Avalonia.Layout;
+global using Avalonia.Input;
+global using Avalonia.Media;
+global using Avalonia.Threading;
+global using System.Text.Json;
+global using System.Text.Json.Serialization;
+global using SkiaSharp;
+global using static Mambo.UI;
+global using P = Avalonia.Point;
+global using Path = System.IO.Path;
+global using H = Avalonia.Layout.HorizontalAlignment;
+global using V = Avalonia.Layout.VerticalAlignment;
