@@ -1,13 +1,18 @@
+using Avalonia.Animation;
+using Avalonia.Animation.Easings;
 using Avalonia.Platform;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Shapes;
 using Avalonia.Styling;
 
-namespace Mambo;
+namespace OnlyNho;
 
 static class UI
 {
-    public const string Bg = "#120f1b", PanelColor = "#1d182b", Line = "#352b4c", Primary = "#bfa3ff", Muted = "#b6acc9", TextColor = "#f4f1ff", Highlight = "#32234f";
+    public const string Bg = "#0A1019", PanelColor = "#192331", Line = "#303D50",
+        Primary = "#68E6C0", Muted = "#ADBED2", TextColor = "#F1F6FD", Highlight = "#1D423F",
+        Paper = "#101925", GraphPaper = "#111A27", Gold = "#FFCC80", Subtle = "#8399B2",
+        Transparent = "#00000000", Chrome = "#151E2B", OnAccent = "#0B2526";
     public static bool English, Reduced;
     public static string T(string vi, string en) => English ? en : vi;
     static readonly Dictionary<string, IBrush> BrushesByColor = new();
@@ -17,16 +22,16 @@ static class UI
             BrushesByColor[c] = b = new Avalonia.Media.Immutable.ImmutableSolidColorBrush(Color.Parse(c));
         return b;
     }
-    public static Stream Asset(string file) => AssetLoader.Open(new Uri("avares://MamboOJ-Utilities/Assets/" + file));
+    public static Stream Asset(string file) => AssetLoader.Open(new Uri("avares://OnlyNho/Assets/" + file));
     static readonly Lazy<Dictionary<string, string>> Paths = new(() => { using var stream = Asset("icons.json"); return JsonSerializer.Deserialize<Dictionary<string, string>>(stream)!; });
-    public static Control Glyph(string key, string color = Muted, double size = 17)
+    public static Control Glyph(string key, string color = Muted, double size = 18)
     {
         var graphic = new Canvas { Width = 24, Height = 24 };
         graphic.Children.Add(new Avalonia.Controls.Shapes.Path
         {
             Data = StreamGeometry.Parse(Paths.Value[key]),
             Stroke = B(color),
-            StrokeThickness = 2,
+            StrokeThickness = key == "mark" ? 3.5 : 1.85,
             StrokeLineCap = PenLineCap.Round,
             StrokeJoin = PenLineJoin.Round
         });
@@ -55,40 +60,130 @@ static class UI
         ToolTip.SetShowDelay(c, 440);
         Avalonia.Automation.AutomationProperties.SetName(c, tip);
     }
-    public static Button Btn(string icon, string title, Action action, bool active = false, string? caption = null)
+    public static TextBlock Strong(string text, double size = 13, string color = TextColor)
     {
-        var color = active ? Primary : Muted;
-        Control content = icon == "" ? Label(caption ?? title, 12, color) : Glyph(icon, color);
+        var label = Label(text, size, color);
+        label.FontWeight = FontWeight.SemiBold;
+        return label;
+    }
+    public static Border Rule() => new()
+    {
+        Width = 1, Height = 21, Background = B(Line), Margin = new(5, 0)
+    };
+    public static Viewbox FitRow(Control child) => new()
+    {
+        Child = child, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly
+    };
+    static DoubleTransition Motion(AvaloniaProperty property, int ms) => new()
+    {
+        Property = property, Duration = TimeSpan.FromMilliseconds(ms), Easing = new CubicEaseOut()
+    };
+    // Animate only small controls. Moving the Skia viewport during input would
+    // invalidate its device-pixel cache and make the pointer drift.
+    public static void Reveal(Control element, double offset = -8)
+    {
+        if (Reduced || !element.IsVisible)
+            return;
+        var slide = new TranslateTransform(0, offset);
+        element.RenderTransform = slide;
+        slide.Transitions = new Transitions { Motion(TranslateTransform.YProperty, 165) };
+        slide.Y = 0;
+    }
+    public static void SlideTo(TranslateTransform slide, double offset, bool vertical = false)
+    {
+        var axis = vertical ? TranslateTransform.YProperty : TranslateTransform.XProperty;
+        if (Reduced)
+            slide.Transitions = null;
+        else
+            slide.Transitions ??= new Transitions { Motion(axis, 190) };
+        slide.SetValue(axis, offset);
+    }
+    static readonly Lazy<Cursor> Hand = new(() => new Cursor(StandardCursorType.Hand));
+    public static Button Btn(string icon, string title, Action action, bool active = false, string? caption = null,
+        string? accent = null)
+    {
+        var color = active ? OnAccent : Muted;
+        var content = icon == "" ? (Control)Strong(caption ?? title, 12, color) : Glyph(icon, color, 19);
         if (caption != null && icon != "")
-            content = Stack(false, 7, content, Label(caption, 12, color));
+            content = Stack(false, 7, content, Strong(caption, 12.5, color));
         var b = new Button
         {
-            Height = 33,
+            Height = 36,
             MinHeight = 0,
             MinWidth = 0,
-            CornerRadius = new(7),
-            Background = B(active ? Highlight : "#00000000"),
-            BorderThickness = new(1),
-            BorderBrush = B(active ? "#60488c" : "#00000000"),
+            CornerRadius = new(9),
+            Background = B(active ? accent ?? Primary : Transparent),
+            BorderThickness = new(0),
             Content = content,
-            Padding = new Thickness(6, 2),
+            Padding = new Thickness(10, 2),
             HorizontalContentAlignment = H.Center,
             VerticalContentAlignment = V.Center,
             Focusable = false,
-            Cursor = new Cursor(StandardCursorType.Hand)
+            Cursor = Hand.Value
         };
         if (icon != "" && caption == null)
-            b.Width = 33;
-        Tip(b, title);
+            b.Width = 36;
+        b.Resources["ButtonBackgroundPointerOver"] = B(active ? accent ?? Primary : "#29384A");
+        b.Resources["ButtonBackgroundPressed"] = B(active ? accent ?? Primary : "#34485D");
+        var scale = new ScaleTransform(1, 1);
+        b.RenderTransform = scale;
+        void Scale(double n)
+        {
+            if (!Reduced)
+                scale.Transitions ??= new Transitions { Motion(ScaleTransform.ScaleXProperty, 125), Motion(ScaleTransform.ScaleYProperty, 125) };
+            else
+                scale.Transitions = null;
+            scale.ScaleX = scale.ScaleY = Reduced ? 1 : n;
+        }
+        b.PointerEntered += (_, _) => Scale(1.035);
+        b.PointerExited += (_, _) => Scale(1);
+        b.AddHandler(InputElement.PointerPressedEvent, (_, _) => Scale(.93), handledEventsToo: true);
+        b.PointerCaptureLost += (_, _) => Scale(1);
+        Tip(b, title.Length > 0 ? title : caption ?? "");
         b.Click += (_, _) => action();
         return b;
+    }
+    public static Border Band(Control child, bool top) => new()
+    {
+        Background = B(Chrome), BorderBrush = B(Line),
+        BorderThickness = top ? new(0, 0, 0, 1) : new(0, 1, 0, 0),
+        Padding = new(12, 0), Child = child
+    };
+    public static Border Workspace(Control child) => new()
+    {
+        ClipToBounds = true, Child = child, BorderThickness = new(1),
+        BorderBrush = B(Line), CornerRadius = new(15), Background = B(Chrome)
+    };
+    public static DockPanel Ends(Control start, Control end)
+    {
+        var panel = new DockPanel { VerticalAlignment = V.Center };
+        DockPanel.SetDock(end, Dock.Right);
+        panel.Children.Add(end);
+        panel.Children.Add(start);
+        return panel;
+    }
+    public static Control ZoomBar(Surface surface, TextBlock value, Func<View> fit)
+    {
+        var pulse = new ScaleTransform(1, 1);
+        value.RenderTransformOrigin = RelativePoint.Center;
+        value.RenderTransform = pulse;
+        surface.ZoomPulse = amount => pulse.ScaleX = pulse.ScaleY = 1 + .16 * amount;
+        var reset = Btn("", T("Đặt lại 100%", "Reset to 100%"), () => surface.ZoomButton(null));
+        reset.Content = value;
+        reset.Width = 52;
+        reset.Padding = new(0);
+        var row = Stack(false, 0, Btn("minus", T("Thu nhỏ", "Zoom out"), () => surface.ZoomButton(.8)), reset,
+            Btn("plus", T("Phóng to", "Zoom in"), () => surface.ZoomButton(1.25)),
+            Rule(), Btn("fit", T("Vừa khung", "Fit"), () => surface.AnimateView(fit())));
+        return row;
     }
     public static Border PanelBox(Control control, H h = H.Center, V v = V.Center, double pad = 5) => new()
     {
         Background = B(PanelColor),
         BorderBrush = B(Line),
         BorderThickness = new(1),
-        CornerRadius = new(11),
+        CornerRadius = new(14),
+        BoxShadow = BoxShadows.Parse("0 6 20 0 #48000000"),
         Padding = new Thickness(pad),
         Child = control,
         HorizontalAlignment = h,
@@ -101,14 +196,14 @@ static class UI
             Text = value,
             MaxLength = max,
             Width = width,
-            Height = 32,
+            Height = 34,
             MinHeight = 0,
             MinWidth = 0,
             Padding = new Thickness(3),
             FontSize = 13,
             VerticalContentAlignment = V.Center,
             TextAlignment = TextAlignment.Center,
-            CornerRadius = new(6),
+            CornerRadius = new(8),
             Background = B(Bg),
             BorderBrush = B(Line),
             Foreground = B(TextColor)
@@ -144,30 +239,33 @@ static class UI
             SelectedItem = value,
             Width = width,
             FontSize = 12,
-            Height = 32,
+            Height = 34,
             MinHeight = 0,
             Background = B(Bg),
             Foreground = B(TextColor),
             BorderBrush = B(Line),
-            CornerRadius = new(6),
+            CornerRadius = new(8),
             Padding = new(7, 3)
         };
         combo.SelectionChanged += (_, _) => { if (combo.SelectedItem is string s) change(s); };
         return combo;
     }
-    public static Button Swatch(string? tone, bool active, Action select, int size = 25)
+    public static Button Swatch(string? tone, bool active, Action select, int size = 27)
     {
-        var color = tone == null ? PanelColor : Tones.Hex(tone);
-        var b = Btn("", tone ?? T("Mặc định", "Default"), select, active);
+        var color = tone == null ? Bg : Tones.Hex(tone);
+        var b = Btn("", tone ?? T("Mặc định", "Default"), select);
+        b.CornerRadius = new(size);
+        b.BorderThickness = new(1.6);
+        b.BorderBrush = B(active ? TextColor : Transparent);
         b.Content = new Border
         {
             Background = B(color),
-            Width = size - 10,
-            Height = size - 10,
-            CornerRadius = new(4),
+            Width = size - 8,
+            Height = size - 8,
+            CornerRadius = new(size),
             BorderBrush = B("#55ffffff"),
             BorderThickness = new(.7),
-            Child = active ? Glyph("check", "#ffffff", 12) : null
+            Child = active ? Glyph("check", color == Bg ? TextColor : Bg, 13) : tone == null ? Glyph("plus", Muted, 12) : null
         };
         b.Padding = new(0);
         b.Height = b.Width = size;
@@ -179,12 +277,12 @@ static class UI
         foreach (var color in Tones.All.Keys)
             p.Children.Add(Swatch(color, color == current, () => set(color)));
         var more = Btn("palette", T("Màu tùy chỉnh", "Custom color"), custom, current?.StartsWith('#') == true);
-        more.Width = more.Height = 25;
+        more.Width = more.Height = 32;
         p.Children.Add(more);
         if (slots != null)
         {
             var memory = Btn("list", T("Ô nhớ màu", "Saved colors"), slots);
-            memory.Width = memory.Height = 25;
+            memory.Width = memory.Height = 32;
             p.Children.Add(memory);
         }
         return p;
@@ -206,9 +304,9 @@ static class UI
             Background = B(PanelColor),
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
-        var panel = Col(picker, Row(Btn("close", T("Huỷ", "Cancel"), () => w.Close(), false, T("Huỷ", "Cancel")),
+        var panel = Stack(true, 12, Strong(T("Màu tùy chỉnh", "Custom color"), 16), picker, Row(Btn("close", T("Huỷ", "Cancel"), () => w.Close(), false, T("Huỷ", "Cancel")),
             Btn("check", "OK", () => w.Close($"#{picker.Color.R:x2}{picker.Color.G:x2}{picker.Color.B:x2}"), true, "OK")));
-        panel.Margin = new(12);
+        panel.Margin = new(18);
         w.Content = panel;
         return await w.ShowDialog<string?>(owner);
     }

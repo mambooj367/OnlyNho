@@ -1,10 +1,10 @@
-namespace Mambo;
+namespace OnlyNho;
 
-sealed record Session(BoardState Board, GraphState Graph, int Tab, double Split, bool English, bool Reduced, string?[] Colors);
+sealed record Session(BoardState Board, GraphState Graph, int Tab, double Split, bool English, bool Reduced, string?[] Colors, bool Smooth = true);
 
 sealed class Storage(string folder)
 {
-    public static string DirectoryPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MamboOJ", "UtilitiesNative");
+    public static string DirectoryPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create), "OnlyNho", "Preview2");
     readonly string path = Path.Combine(folder, "workspace.json");
     readonly SemaphoreSlim writeLock = new(1, 1);
     long latest;
@@ -20,6 +20,16 @@ sealed class Storage(string folder)
     }
     public Session? Read()
     {
+        if (!File.Exists(path) && folder == DirectoryPath)
+        {
+            var legacy = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "MamboOJ", "UtilitiesNative", "Preview2", "workspace.json");
+            if (File.Exists(legacy))
+            {
+                Directory.CreateDirectory(folder);
+                File.Copy(legacy, path);
+            }
+        }
         if (!File.Exists(path))
             return null;
         return JsonSerializer.Deserialize<Session>(File.ReadAllBytes(path), Document.Json) ?? throw new InvalidDataException();

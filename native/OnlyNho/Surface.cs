@@ -2,7 +2,7 @@ using Avalonia.Rendering.SceneGraph;
 using Avalonia.Skia;
 using Avalonia.Platform;
 
-namespace Mambo;
+namespace OnlyNho;
 
 // Draw in Avalonia logical coordinates. The Skia lease already carries the
 // monitor scale, so pointer coordinates need no extra DPI conversion.
@@ -35,6 +35,10 @@ abstract class Surface : Control
     public Rect Area => new(Bounds.Size);
     public bool Held => pointer != null;
     IPointer? pointer;
+    public Action<double> ZoomPulse = _ => { };
+    View zoomStart;
+    View? zoomGoal;
+    TimeSpan? zoomTime;
     double target;
     protected bool Zooming => target != 0;
     P anchor;
@@ -55,8 +59,8 @@ abstract class Surface : Control
     }
     public void SetView(View v)
     {
-        target = 0;
-        last = null;
+        StopZoom();
+        StopPan();
         View = v;
         ChangedView();
     }
@@ -66,11 +70,100 @@ abstract class Surface : Control
         InvalidateVisual();
         Change();
     }
+    protected abstract bool Panning { get; }
+    protected virtual bool SmoothPan => false;
+    View? panGoal;
+    protected bool PanAnimating => panGoal.HasValue;
+    protected View Destination => zoomGoal ?? panGoal ?? View;
+    bool panQueued;
+    TimeSpan? panTime;
+
+    void StopPan()
+    {
+        panGoal = null;
+        panTime = null;
+    }
+
+    // Track the latest destination, including the final mouse-up sample.
+    // A new gesture takes over at the currently displayed position.
+    protected void PanTo(View goal)
+    {
+        if (Reduced || (!SmoothPan && !Held) || goal == View || TopLevel.GetTopLevel(this) is not { } root)
+        {
+            StopPan();
+            View = goal;
+            InvalidateVisual();
+            return;
+        }
+        panGoal = goal;
+        if (panQueued)
+            return;
+        panQueued = true;
+        root.RequestAnimationFrame(AdvancePan);
+    }
+    void AdvancePan(TimeSpan now)
+    {
+        panQueued = false;
+        if (panGoal is not { } goal)
+            return;
+        var delta = new P(goal.X - View.X, goal.Y - View.Y);
+        double distance = Len(delta);
+        double ms = panTime is { } t ? Math.Clamp((now - t).TotalMilliseconds, 1, 40) : 16;
+        panTime = now;
+        // Exponential damping is independent of display refresh rate.
+        // Ease out after release without overshooting the pointer anchor.
+        double decay = SmoothPan ? (Held ? 36 : 28) : 10;
+        double trail = Math.Min(SmoothPan ? 96 : 6, distance * Math.Exp(-ms / decay));
+        if (trail < .1 || Reduced)
+        {
+            View = goal;
+            StopPan();
+        }
+        else
+        {
+            View = View.Shift(delta * (1 - trail / distance));
+            PanTo(goal);
+        }
+        InvalidateVisual();
+    }
     protected virtual P AnchorFor(P p) => p;
+    void StopZoom()
+    {
+        if (zoomGoal != null)
+            ZoomPulse(0);
+        zoomGoal = null;
+        target = 0;
+        last = null;
+    }
+
+    public void ZoomButton(double? factor)
+    {
+        // Repeated clicks accumulate against the destination, not an intermediate frame.
+        double scale = factor is double step ? Math.Clamp((target == 0 ? View.Scale : target) * step, Min, Max) : 1;
+        AnimateView(View.At(AnchorFor(Center), scale));
+    }
+
+    public void AnimateView(View goal)
+    {
+        if (Held)
+            return;
+        StopPan();
+        if (Reduced || TopLevel.GetTopLevel(this) is not { } root)
+        { SetView(goal); return; }
+        zoomStart = View;
+        zoomGoal = goal;
+        target = goal.Scale;
+        zoomTime = null;
+        if (!queued)
+        { queued = true; root.RequestAnimationFrame(Animate); }
+    }
+
     public void Zoom(P at, double factor)
     {
         if (Held)
             return;
+        StopPan();
+        if (zoomGoal != null) StopZoom();
         anchor = AnchorFor(at);
         target = Math.Clamp((target == 0 ? View.Scale : target) * factor, Min, Max);
         if (Reduced || TopLevel.GetTopLevel(this) is not { } root)
@@ -83,6 +176,26 @@ abstract class Surface : Control
         queued = false;
         if (target == 0)
             return;
+        if (zoomGoal is { } goal)
+        {
+            zoomTime ??= now;
+            double t = (now - zoomTime.Value).TotalMilliseconds / 300;
+            if (t >= 1 || Reduced || TopLevel.GetTopLevel(this) is not { } host)
+            { SetView(goal); return; }
+            double ease = 1 - Math.Pow(1 - t, 3);
+            double scale = zoomStart.Scale * Math.Pow(goal.Scale / zoomStart.Scale, ease);
+            // Interpolate the world point at the center as well as the scale.
+            // +/- keep that point fixed while Fit can also recenter the content.
+            var center = AnchorFor(Center);
+            var world = zoomStart.World(center) * (1 - ease) + goal.World(center) * ease;
+            var offset = center - world * scale;
+            View = new View(offset.X, offset.Y, scale);
+            ZoomPulse(Math.Sin(Math.PI * t));
+            ChangedView();
+            queued = true;
+            host.RequestAnimationFrame(Animate);
+            return;
+        }
         var remaining = Math.Log(target / View.Scale);
         if (Math.Abs(remaining) < .001 || TopLevel.GetTopLevel(this) is not { } root)
         { SetView(View.At(anchor, target)); return; }
@@ -109,8 +222,8 @@ abstract class Surface : Control
         if (Held || (!p.Properties.IsLeftButtonPressed && !p.Properties.IsMiddleButtonPressed))
             return;
         Focus();
-        target = 0;
-        last = null;
+        StopZoom();
+        StopPan();
         pointer = e.Pointer;
         pointer.Capture(this);
         Start(p.Position, p.Properties.IsMiddleButtonPressed, e.KeyModifiers, e.ClickCount);
@@ -120,6 +233,13 @@ abstract class Surface : Control
     {
         if (pointer == e.Pointer)
         {
+            if (Panning)
+            {
+                var at = e.GetPosition(this);
+                Move(at, e.KeyModifiers);
+                Hover(at);
+                return;
+            }
             var samples = e.GetIntermediatePoints(this);
             foreach (var p in samples)
                 Move(p.Position, e.KeyModifiers);
@@ -141,6 +261,7 @@ abstract class Surface : Control
     }
     public void Cancel()
     {
+        StopPan();
         if (pointer is not { } p)
             return;
         pointer = null;
@@ -150,16 +271,26 @@ abstract class Surface : Control
     protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
     {
         if (pointer == e.Pointer)
-        { pointer = null; Stop(default, 0, true); }
+        { StopPan(); pointer = null; Stop(default, 0, true); }
     }
     internal static void Background(SKCanvas c, Size size, View v, bool graph)
     {
-        using var paint = new SKPaint { Color = graph ? new SKColor(24, 20, 39) : new SKColor(18, 15, 27) };
+        using var paint = new SKPaint { Color = SKColor.Parse(graph ? GraphPaper : Paper) };
         c.DrawRect(0, 0, (float)size.Width, (float)size.Height, paint);
-        double step = (graph ? 22 : 28) * v.Scale;
+        double step = (graph ? 32 : 26) * v.Scale;
         while (step < 12)
             step *= 2;
-        paint.Color = new SKColor(57, 46, 81);
+        if (graph)
+        {
+            paint.Color = new SKColor(31, 43, 59);
+            paint.StrokeWidth = 0;
+            for (double x = v.X % step; x < size.Width; x += step)
+                c.DrawLine((float)x, 0, (float)x, (float)size.Height, paint);
+            for (double y = v.Y % step; y < size.Height; y += step)
+                c.DrawLine(0, (float)y, (float)size.Width, (float)y, paint);
+            return;
+        }
+        paint.Color = new SKColor(45, 61, 79);
         paint.StrokeWidth = 1.65f;
         paint.StrokeCap = SKStrokeCap.Round;
         paint.IsAntialias = true;

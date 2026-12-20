@@ -1,4 +1,4 @@
-namespace Mambo;
+namespace OnlyNho;
 
 // Only split eraser remnants when the user actually selects a fragment.
 // Region scan lines index connectivity; the stored geometry remains vector ink.

@@ -1,7 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Globalization;
 
-namespace Mambo;
+namespace OnlyNho;
 
 // Paths and images belong to immutable arrays/strings shared between history snapshots.
 // Never change a path that may already be in use by Avalonia's render thread.
@@ -130,6 +130,25 @@ static class Ink
             foreach (var layer in item.ClipLayers)
                 Combine(Clip(layer), SKRegionOperation.Intersect);
         }
+        HitMask(HitMask original)
+        {
+            Bounds = original.Bounds;
+            Scale = original.Scale;
+            matrix = original.matrix;
+            Region.SetRegion(original.Region);
+        }
+
+        public HitMask? Subtract(SKPath path, bool owned)
+        {
+            using var projected = new SKPath();
+            path.Transform(matrix, projected);
+            using var overlap = new SKRegion();
+            if (!overlap.SetPath(projected, Region))
+                return null;
+            var target = owned ? this : new HitMask(this);
+            target.Region.Op(overlap, SKRegionOperation.Difference);
+            return target;
+        }
         public bool Contains(P p) => Region.Contains((int)Math.Floor((p.X - Bounds.X) * Scale), (int)Math.Floor((p.Y - Bounds.Y) * Scale));
         public bool Touches(SKPath path)
         {
@@ -138,6 +157,11 @@ static class Ink
             using var overlap = new SKRegion();
             return overlap.SetPath(projected, Region);
         }
+    }
+    public static void Remember(Item before, Item after, HitMask mask)
+    {
+        regions.Remove(before);
+        regions.Add(after, mask);
     }
     public static HitMask Mask(Item item) => regions.GetValue(item, static i => new HitMask(i));
     public static bool Touches(Item item, SKPath local) => Mask(item).Touches(local);
@@ -213,35 +237,71 @@ static class Ink
         var b = item.Box.Sk();
         var canvas = recorder.BeginRecording(b);
         canvas.ClipRect(b);
+        LayoutText(item, canvas);
+        return recorder.EndRecording();
+    }
+
+    public static Item NewText(string text, string tone) =>
+        FitText(new Item { Kind = "text", Text = text, Color = tone, FontFamily = "Consolas" });
+
+    public static Item FitText(Item item)
+    {
+        var size = LayoutText(item, null);
+        return item with { Width = size.Width, Height = size.Height };
+    }
+
+    // Use identical grapheme advances for measurement, color runs and export.
+    static Size LayoutText(Item item, SKCanvas? canvas)
+    {
         var font = item.FontFamily ?? "Inter";
         if (!OperatingSystem.IsWindows() && font == "Consolas")
             font = "monospace";
         using var fallback = font == "Inter" ? null : SKTypeface.FromFamilyName(font);
         var face = fallback ?? Inter.Value;
         using var paint = new SKPaint { Typeface = face, TextSize = item.Size, IsAntialias = true, SubpixelText = true };
-        float left = b.Left + 4, x = left, y = b.Top + 4 - paint.FontMetrics.Ascent;
+        var metrics = paint.FontMetrics;
+        bool usingSymbols = false;
+        float x = 0, width = 0, line = 0;
+        float limit = canvas == null ? float.PositiveInfinity : (float)item.Width - 8;
         var text = item.Text!;
         var parts = StringInfo.GetTextElementEnumerator(text);
-        while (parts.MoveNext() && y + paint.FontMetrics.Ascent < b.Bottom)
+        while (parts.MoveNext() && (canvas == null || line + 4 < item.Height))
         {
             string part = parts.GetTextElement();
             if (part == "\r")
                 continue;
             bool newline = part.Contains('\n');
-            float advance = newline ? 0 : paint.MeasureText(part);
-            if (newline || (x > left && x + advance > b.Right - 4))
+            bool needsFallback = part.Length == 1 && part[0] > 127 && !face.ContainsGlyph(part[0])
+                && SymbolFace.Value.ContainsGlyph(part[0]);
+            if (usingSymbols != needsFallback)
             {
-                x = left;
-                y += 1.35f * item.Size;
+                usingSymbols = needsFallback;
+                paint.Typeface = needsFallback ? SymbolFace.Value : face;
+            }
+            float advance = newline ? 0 : paint.MeasureText(part);
+            if (newline || (x > 0 && x + advance > limit))
+            {
+                x = 0;
+                line += 1.35f * item.Size;
                 if (newline)
                     continue;
             }
-            paint.Color = Tones.Get(item.TextColors?[parts.ElementIndex] ?? item.Color);
-            canvas.DrawText(part, x, y, paint);
+            if (canvas != null)
+            {
+                paint.Color = Tones.Get(item.TextColors?[parts.ElementIndex] ?? item.Color);
+                canvas.DrawText(part, (float)item.X + 4 + x, (float)item.Y + 4 + line - metrics.Ascent, paint);
+            }
             x += advance;
+            width = Math.Max(width, x);
         }
-        return recorder.EndRecording();
+        return new Size(8 + Math.Ceiling(Math.Max(width, item.Size * .5)),
+            8 + Math.Ceiling(line + metrics.Descent - metrics.Ascent));
     }
+    internal static readonly Lazy<SKTypeface> SymbolFace = new(() =>
+    {
+        using var stream = Asset("Fonts/DejaVuSans.ttf");
+        return SKTypeface.FromStream(stream);
+    });
     static readonly Lazy<SKTypeface> Inter = new(() => TypefaceInter("Regular"));
     public static readonly Lazy<SKTypeface> InterBold = new(() => TypefaceInter("Bold"));
     static SKTypeface TypefaceInter(string weight)

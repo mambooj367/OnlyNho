@@ -1,9 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <AssemblyName>MamboOJ-Utilities</AssemblyName>
-    <RootNamespace>Mambo</RootNamespace>
-    <Version>2.0.0-preview.1</Version>
+    <AssemblyName>OnlyNho</AssemblyName>
+    <RootNamespace>OnlyNho</RootNamespace>
+    <Version>2.0.0-preview.2</Version>
     <ApplicationIcon>Assets/app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>

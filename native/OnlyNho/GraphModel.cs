@@ -1,6 +1,6 @@
 using System.Text.RegularExpressions;
 
-namespace Mambo;
+namespace OnlyNho;
 
 sealed record Node(string Label, P Position, bool Locked = false, string? Tone = null)
 {
@@ -97,7 +97,7 @@ sealed class GraphModel
             foreach (var e in pair)
             {
                 e.Loop = i;
-                e.Bend = (i++ - (n - 1) / 2.0) * 44 * (string.CompareOrdinal(e.A, e.B) <= 0 ? 1 : -1);
+                e.Bend = (i++ - (n - 1) / 2.0) * (n < 4 ? 72 : 44) * (string.CompareOrdinal(e.A, e.B) <= 0 ? 1 : -1);
             }
         }
     }

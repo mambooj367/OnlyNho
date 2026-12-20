@@ -1,4 +1,4 @@
-namespace Mambo;
+namespace OnlyNho;
 
 sealed class Graph : Surface
 {
@@ -16,34 +16,64 @@ sealed class Graph : Surface
     P start, origin;
     string? pin;
     bool pan;
-    readonly DispatcherTimer physics = new() { Interval = TimeSpan.FromMilliseconds(16) };
+    protected override bool Panning => pan;
+    bool queued;
+    TimeSpan? previousFrame;
+    double accumulated;
     int quiet, frames;
     public Graph()
     {
         Model.Parse(GraphModel.Example);
         Model.Draft = null;
-        physics.Tick += (_, _) =>
-        {
-            if (!IsEffectivelyVisible || Model.Nodes.Values.All(x => x.Locked))
-            { physics.Stop(); return; }
-            quiet = Model.Tick(pin) < .15 && pin == null ? quiet + 1 : 0;
-            if (quiet >= 20 || ++frames > 520)
-            { physics.Stop(); Change(); }
-            InvalidateVisual();
-        };
+        // Start the example with the two triangles on opposite sides.
+        P[] layout = [new(418, 92), new(251, 156), new(379, 211), new(549, 204),
+            new(228, 311), new(465, 324), new(338, 393)];
+        foreach (var (key, node) in Model.Nodes)
+            Model.Nodes[key] = node with { Position = layout[int.Parse(key) - 1] };
         AttachedToVisualTree += (_, _) => Wake();
-        DetachedFromVisualTree += (_, _) => physics.Stop();
     }
+    // Integrate at a constant rate independently of the display refresh rate.
+    // Only request a frame while the free layout still has work to do.
     public void Wake()
     {
         quiet = frames = 0;
-        if (Model.Nodes.Values.Any(v => !v.Locked) && !physics.IsEnabled)
-            physics.Start();
+        if (queued || !IsEffectivelyVisible || TopLevel.GetTopLevel(this) is not { } root ||
+            Model.Nodes.Values.All(v => v.Locked))
+            return;
+        previousFrame = null;
+        accumulated = 0;
+        queued = true;
+        root.RequestAnimationFrame(Advance);
     }
-    public void Fit()
+    void Advance(TimeSpan now)
     {
-        SetView(new View((760 - Model.Width * FitScale) / 2, (480 - Model.Height * FitScale) / 2, FitScale));
+        queued = false;
+        if (!IsEffectivelyVisible || TopLevel.GetTopLevel(this) is not { } root ||
+            Model.Nodes.Values.All(v => v.Locked))
+            return;
+        const double step = 1000.0 / 60;
+        accumulated += previousFrame is { } prior ? Math.Clamp((now - prior).TotalMilliseconds, 0, 3 * step) : step;
+        previousFrame = now;
+        bool changed = false;
+        while (accumulated >= step)
+        {
+            accumulated -= step;
+            quiet = Model.Tick(pin) < .15 && pin == null ? quiet + 1 : 0;
+            changed = true;
+            if (quiet >= 20 || ++frames > 520)
+            {
+                InvalidateVisual();
+                Change();
+                return;
+            }
+        }
+        if (changed)
+            InvalidateVisual();
+        queued = true;
+        root.RequestAnimationFrame(Advance);
     }
+    public View FitView() => new((760 - Model.Width * FitScale) / 2, (480 - Model.Height * FitScale) / 2, FitScale);
+    public void Fit() => SetView(FitView());
     public void Clear() { Vertex = null; From = null; Edge = null; }
     public void Refresh(bool sync = false)
     {
@@ -175,7 +205,7 @@ sealed class Graph : Surface
         else if (pan)
         {
             var offset = origin + (at - start) / Scale;
-            SetView(new View(offset.X, offset.Y, View.Scale));
+            PanTo(new View(offset.X, offset.Y, View.Scale));
         }
     }
     protected override void Stop(P at, KeyModifiers mods, bool cancel)
@@ -207,20 +237,25 @@ sealed class Graph : Surface
                 Typeface = Ink.InterBold.Value,
                 IsAntialias = true,
                 TextAlign = SKTextAlign.Center,
-                FakeBoldText = true,
+                FakeBoldText = false,
                 TextSize = 13,
                 Color = SKColors.White,
                 SubpixelText = true
             };
-            var normal = SKColor.Parse("#b5a1dc");
-            var active = SKColor.Parse(Primary);
+            var normal = SKColor.Parse("#809CB9");
+            var active = SKColor.Parse(Gold);
             foreach (var link in links)
             {
                 var shape = link.curve;
                 var edge = link.edge;
                 pen.Color = edge.Tone != null ? Tones.Get(edge.Tone) : link.active ? active : normal;
-                pen.StrokeWidth = link.active ? 3 : 2;
+                pen.StrokeWidth = link.active ? 3.4f : 1.8f;
                 using var path = shape.Path();
+                if (link.active)
+                {
+                    using var halo = Ink.Pen(active.WithAlpha(72), 9);
+                    c.DrawPath(path, halo);
+                }
                 c.DrawPath(path, pen);
                 if (directed)
                 {
@@ -234,28 +269,43 @@ sealed class Graph : Surface
                 }
                 if (edge.Weight != "")
                 {
-                    text.Color = SKColor.Parse("#181427");
-                    text.Style = SKPaintStyle.Stroke;
-                    text.StrokeWidth = 5;
-                    c.DrawText(edge.Weight, (shape.Label + new P(0, 4)).Sk(), text);
-                    text.Color = SKColors.White;
-                    text.Style = SKPaintStyle.Fill;
-                    c.DrawText(edge.Weight, (shape.Label + new P(0, 4)).Sk(), text);
+                    float half = text.MeasureText(edge.Weight) / 2 + 7;
+                    var center = shape.Label.Sk();
+                    var pill = new SKRect(center.X - half, center.Y - 11, center.X + half, center.Y + 11);
+                    fill.Color = SKColor.Parse("#273649");
+                    c.DrawRoundRect(pill, 7, 7, fill);
+                    text.Color = active;
+                    c.DrawText(edge.Weight, center.X, center.Y + 4.5f, text);
                 }
             }
             foreach (var node in nodes)
             {
                 var p = node.Position.Sk();
-                bool selected = node.Label == chosen, ring = node.Locked || node.Label == pending;
-                pen.Color = node.Tone != null ? Tones.Get(node.Tone) : selected || ring ? active : normal;
-                pen.StrokeWidth = selected ? 3 : 2;
-                if (ring)
-                    c.DrawCircle(p, 26, pen);
-                fill.Color = SKColor.Parse(selected || ring ? "#493370" : "#2c2345");
+                bool selected = node.Label == chosen || node.Label == pending;
+                var tone = node.Tone != null ? Tones.Get(node.Tone) : active;
+                pen.Color = tone;
+                pen.StrokeWidth = selected ? 2.5f : 1.7f;
+                if (selected)
+                {
+                    fill.Color = tone.WithAlpha(56);
+                    c.DrawCircle(p, 29, fill);
+                }
+                fill.Color = selected ? tone : SKColor.Parse("#1A293B");
                 c.DrawCircle(p, 21, fill);
-                if (node.Tone != null)
-                { fill.Color = pen.Color.WithAlpha(87); c.DrawCircle(p, 21, fill); }
+                if (node.Tone != null && !selected)
+                { fill.Color = tone.WithAlpha(65); c.DrawCircle(p, 21, fill); }
                 c.DrawCircle(p, 21, pen);
+                if (node.Locked)
+                {
+                    fill.Color = SKColor.Parse(GraphPaper);
+                    c.DrawCircle(p.X + 15, p.Y - 15, 8, fill);
+                    fill.Color = tone;
+                    c.DrawRoundRect(new SKRect(p.X + 11, p.Y - 16, p.X + 19, p.Y - 10), 1, 1, fill);
+                    pen.StrokeWidth = 1.5f;
+                    c.DrawCircle(p.X + 15, p.Y - 17, 2.5f, pen);
+                }
+                text.Color = selected && tone.Red * .3 + tone.Green * .59 + tone.Blue * .11 > 144
+                    ? SKColor.Parse(Bg) : SKColors.White;
                 text.TextSize = 16;
                 text.TextSize *= Math.Min(1, 35 / Math.Max(1, text.MeasureText(node.Label)));
                 c.DrawText(node.Label, p.X, p.Y + text.TextSize * .35f, text);

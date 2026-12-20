@@ -1,7 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../Mambo/Mambo.csproj" />
+    <None Include="../../branding/preview/whiteboard.mambo-board" Link="whiteboard.mambo-board" CopyToOutputDirectory="PreserveNewest" />
+    <ProjectReference Include="../OnlyNho/OnlyNho.csproj" />
     <PackageReference Include="Avalonia.Headless" Version="$(AvaloniaVersion)" />
   </ItemGroup>
 </Project>

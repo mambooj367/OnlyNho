@@ -1,7 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 
-namespace Mambo;
+namespace OnlyNho;
 
 sealed class PointJson : JsonConverter<P>
 {
@@ -107,7 +107,8 @@ sealed record Item
 sealed record Document(string Format, int Version, Item[] Items)
 {
     public const int MaxBytes = 40 * 1024 * 1024;
-    public const string Prefix = "mambo-whiteboard:";
+    public const string Prefix = "onlynho-whiteboard:";
+    public const string LegacyPrefix = "mambo-whiteboard:";
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         Converters = { new PointJson() },
@@ -117,7 +118,7 @@ sealed record Document(string Format, int Version, Item[] Items)
     public static readonly string[] Fonts = ["Inter", "Arial", "Georgia", "Consolas"];
     public static byte[] Encode(Item[] items)
     {
-        var data = JsonSerializer.SerializeToUtf8Bytes(new Document("mambo-whiteboard", 1, items), Json);
+        var data = JsonSerializer.SerializeToUtf8Bytes(new Document("onlynho-whiteboard", 1, items), Json);
         if (data.Length > MaxBytes)
             throw new InvalidDataException("40 MiB");
         return data;
@@ -127,7 +128,7 @@ sealed record Document(string Format, int Version, Item[] Items)
         if (data.Length > MaxBytes)
             throw new InvalidDataException();
         var doc = JsonSerializer.Deserialize<Document>(data, Json);
-        if (doc is not { Format: "mambo-whiteboard", Version: 1, Items: not null })
+        if (doc is not { Format: "onlynho-whiteboard" or "mambo-whiteboard", Version: 1, Items: not null })
             throw new InvalidDataException();
         Validate(doc.Items);
         return doc.Items;
@@ -135,13 +136,14 @@ sealed record Document(string Format, int Version, Item[] Items)
 
     public static void Validate(Item[] items)
     {
-        static bool Length(double n) => n is > 0 and <= 16000;
+        static bool Length(double n, bool text = false) =>
+            n > 0 && n <= (text ? 1_000_000 : 16000); // Up to 4000 lines at 128 px.
         static bool Valid(double x) => Math.Abs(x) <= 1e8;
         static bool MatrixOk(double[]? a) => a == null || (a.Length == 6 && a.All(Valid));
         var ids = new HashSet<string>();
         foreach (var i in items)
         {
-            if (i == null || string.IsNullOrEmpty(i.Id) || !ids.Add(i.Id) || !Length(i.Width) || !MatrixOk(i.Transform)
+            if (i == null || string.IsNullOrEmpty(i.Id) || !ids.Add(i.Id) || !Length(i.Width, i.Kind == "text") || !MatrixOk(i.Transform)
                 || (i.Kind != "image" && !Tones.Valid(i.Color)))
                 throw new InvalidDataException();
             if (i.Kind == "ink")
@@ -152,7 +154,7 @@ sealed record Document(string Format, int Version, Item[] Items)
                     throw new InvalidDataException();
                 continue;
             }
-            if (!Length(i.Height) || !Valid(i.X) || !Valid(i.Y))
+            if (!Length(i.Height, i.Kind == "text") || !Valid(i.X) || !Valid(i.Y))
                 throw new InvalidDataException();
             switch (i.Kind)
             {

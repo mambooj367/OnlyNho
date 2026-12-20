@@ -1,18 +1,31 @@
 using Avalonia.Controls.Primitives;
 
-namespace Mambo;
+namespace OnlyNho;
 
 sealed class GraphPane : Grid
 {
     public readonly Graph Graph = new();
-    readonly Border rail = PanelBox(new Grid(), H.Left), palette = PanelBox(new Grid(), H.Center, V.Top),
-        zoom = PanelBox(new Grid(), H.Right, V.Bottom, 3), data = PanelBox(new Grid(), H.Right, V.Center, 12);
+    readonly Border header = Band(new Grid(), true), footer = Band(new Grid(), false);
+    readonly Border tools = PanelBox(new Grid(), H.Center, V.Top), palette = PanelBox(new Grid(), H.Center, V.Bottom),
+        data = PanelBox(new Grid(), H.Right, V.Center, 16);
+    readonly TextBlock zoomValue = Strong("100%", 12), summary = Label(""), instruction = Label("");
+    bool focusMode;
+    public void FocusMode(bool enabled)
+    {
+        focusMode = enabled;
+        header.IsVisible = !enabled;
+        RowDefinitions[0].Height = new GridLength(enabled ? 0 : 52);
+        tools.IsVisible = !enabled;
+        Refresh();
+    }
     readonly TextBox input = new()
     {
         AcceptsReturn = true,
         TextWrapping = TextWrapping.NoWrap,
         MaxLength = 20000,
-        Height = 183,
+        Height = 170,
+        Padding = new(10),
+        CornerRadius = new(8),
         FontFamily = new FontFamily("Consolas, monospace"),
         FontSize = 13,
         Foreground = B(TextColor),
@@ -21,7 +34,7 @@ sealed class GraphPane : Grid
     };
     readonly TextBox root = Field("", 12, 94);
     readonly CheckBox directed = new() { FontSize = 13 };
-    readonly TextBlock message = Label("", 12, "#ff909c"), hint = Label("", 13, "#9787ae"), title = Label("", 14, TextColor),
+    readonly TextBlock message = Label("", 12, "#ff909c"), hint = Label("", 13), title = Strong("", 16),
         help = Label("", 11), rootLabel = Label(""), rootHint = Label("", 11);
     readonly Button tree, close, free;
     bool sync, showPalette;
@@ -29,16 +42,23 @@ sealed class GraphPane : Grid
     public GraphPane()
     {
         ClipToBounds = true;
-        Children.Add(Graph);
-        foreach (var c in new Control[] { hint, rail, zoom, palette, data })
+        RowDefinitions = new("52,*,54");
+        Children.Add(header);
+        Grid.SetRow(footer, 2);
+        Children.Add(footer);
+        foreach (var c in new Control[] { Graph, hint, tools, palette, data })
+        {
+            Grid.SetRow(c, 1);
             Children.Add(c);
+        }
+        Graph.ShowZoom = n => zoomValue.Text = n + "%";
         hint.HorizontalAlignment = H.Center;
+        hint.Margin = new(14, 0);
         hint.IsHitTestVisible = false;
         palette.IsVisible = data.IsVisible = false;
-        rail.Margin = new(9, 0, 0, 0);
-        palette.Margin = new(4, 13, 4, 0);
-        data.Margin = new(0, 0, 10, 0);
-        zoom.Margin = new(0, 0, 9, 9);
+        tools.Margin = new(8, 14, 8, 0);
+        palette.Margin = new(8, 0, 8, 12);
+        data.Margin = new(8, 8, 12, 8);
         Graph.Change = () => Dirty();
         Graph.Updated = refresh => { if (refresh) Sync(); Refresh(); };
         input.SetValue(ScrollViewer.HorizontalScrollBarVisibilityProperty, ScrollBarVisibility.Auto);
@@ -62,22 +82,20 @@ sealed class GraphPane : Grid
         directed.IsCheckedChanged += (_, _) => { if (!sync) { Graph.Model.Directed = directed.IsChecked == true; Graph.Refresh(); } };
         root.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Tree(); e.Handled = true; } };
         close = Btn("close", "Esc", () => ToggleData());
-        tree = Btn("", "", Tree, true);
-        free = Btn("refresh", "", () => Lock(false));
+        tree = Btn("", "", Tree, true, null, Gold);
+        free = Btn("refresh", "", () => Lock(false), false, T("Tự do", "Free"));
         var caption = new DockPanel();
         DockPanel.SetDock(close, Dock.Right);
         caption.Children.Add(close);
         caption.Children.Add(title);
-        var content = Col(caption, directed, input, message, help, Row(rootLabel, root), rootHint,
-            Row(tree, free));
+        var content = Stack(true, 9, caption, directed, input, message, help,
+            new Border { Height = 1, Background = B(Line) }, Row(rootLabel, root), rootHint, FitRow(Row(tree, free)));
         var scroll = new ScrollViewer { Content = content, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         data.Child = scroll;
         SizeChanged += (_, _) =>
         {
-            data.Width = Math.Clamp(Bounds.Width - 68, 160, 293);
-            data.MaxHeight = Math.Max(168, Bounds.Height - 100);
-            if (rail.Child is Viewbox v)
-                v.MaxHeight = Math.Max(160, Bounds.Height - 100);
+            data.Width = Math.Clamp(Bounds.Width - 22, 192, 304);
+            Refresh();
         };
         Sync();
         Localize();
@@ -89,10 +107,12 @@ sealed class GraphPane : Grid
         help.Text = T("Mỗi dòng nhập u, u v hoặc u v w. Ví dụ 1 2 \"1 2\".", "One u, u v or u v w per line. Example 1 2 \"1 2\".");
         rootLabel.Text = T("Gốc R", "Root R");
         rootHint.Text = T("Để trống để chọn đỉnh nhỏ nhất.", "Leave empty for the smallest node.");
+        directed.Resources["SystemAccentColor"] = Color.Parse(Gold);
         directed.Content = T("Đồ thị có hướng", "Directed graph");
-        tree.Content = Label(T("Xếp dạng cây", "Arrange as tree"), 12, Primary);
-        zoom.Child = Row(Btn("minus", T("Thu nhỏ", "Zoom out"), () => Graph.Zoom(Graph.Center, .8)),
-            Btn("plus", T("Phóng to", "Zoom in"), () => Graph.Zoom(Graph.Center, 1.25)), Btn("fit", T("Vừa khung", "Fit"), Graph.Fit));
+        Tip(tree, T("Xếp dạng cây", "Arrange as tree"));
+        tree.Content = Stack(false, 7, Glyph("graph", OnAccent, 16), Strong(T("Xếp dạng cây", "Arrange as tree"), 12, OnAccent));
+        free.Content = Row(Glyph("refresh", Muted, 16), Strong(T("Tự do", "Free"), 12, Muted));
+        zoomValue.Text = Math.Round(Graph.View.Scale * 100) + "%";
         barKey = null;
         Refresh();
     }
@@ -108,7 +128,11 @@ sealed class GraphPane : Grid
     {
         data.IsVisible = !data.IsVisible;
         if (data.IsVisible)
+        {
             showPalette = false;
+            Reveal(data);
+            input.Focus();
+        }
         else
             Graph.Focus();
         Refresh();
@@ -146,50 +170,91 @@ sealed class GraphPane : Grid
         message.Text = g.Error;
         message.IsVisible = g.Error != "";
         hint.Text = T("Chọn Thêm đỉnh hoặc nhập danh sách cạnh.", "Add a vertex or enter an edge list.");
-        hint.IsVisible = g.Nodes.Count == 0 && Graph.Mode != GraphMode.Vertex;
+        hint.IsVisible = !focusMode && g.Nodes.Count == 0 && Graph.Mode != GraphMode.Vertex;
         tree.IsEnabled = g.Error == "" && g.Nodes.Count > 0;
         string? tone = Graph.Vertex is { } name ? g.Nodes.GetValueOrDefault(name)?.Tone : Graph.Edge?.Tone;
         bool selected = Graph.Vertex != null || Graph.Edge != null;
-        var key = $"{Graph.Mode}/{selected}/{tone}/{showPalette}/{data.IsVisible}/{Graph.Vertex}/{Graph.Edge?.Key}/{g.Directed}";
+        int size = Bounds.Width switch { < 380 => 0, < 560 => 1, < 920 => 2, _ => 3 };
+        summary.Text = English ? $"{g.Nodes.Count} nodes   ·   {g.Edges.Count} edges" : $"{g.Nodes.Count} đỉnh   ·   {g.Edges.Count} cạnh";
+        string[] modes = [T("Di chuyển", "Move"), T("Thêm đỉnh", "Add vertex"), T("Nối cạnh", "Connect"), T("Xóa", "Delete")];
+        instruction.Text = Graph.Mode switch
+        {
+            GraphMode.Vertex => T("Nhấp vào vùng trống để thêm đỉnh", "Click empty space to add a vertex"),
+            GraphMode.Edge when Graph.From != null => T("Chọn đỉnh đích", "Pick an end vertex"),
+            GraphMode.Edge => T("Chọn đỉnh bắt đầu", "Pick a start vertex"),
+            GraphMode.Delete => T("Chọn đỉnh hoặc cạnh cần xóa", "Pick a vertex or an edge to delete"),
+            _ when Graph.Vertex != null => T("Nhấn L để khóa hoặc mở khóa đỉnh", "Press L to toggle vertex lock"),
+            _ when Graph.Edge != null => T("Nhấn Delete để xóa cạnh", "Press Delete to remove edge"),
+            _ => T("Kéo để di chuyển  ·  Nhấp đúp để khóa đỉnh", "Drag to move  ·  Double-click to lock a vertex")
+        };
+        var key = $"{English}/{size}/{Graph.Mode}/{selected}/{tone}/{showPalette}/{data.IsVisible}/{Graph.Vertex}/{Graph.Edge?.Key}/{g.Directed}/{focusMode}";
         if (barKey == key)
             return;
         barKey = key;
-        string[] modes = [T("Di chuyển", "Move"), T("Thêm đỉnh", "Add vertex"), T("Nối cạnh", "Connect"), T("Xóa", "Delete")];
+        var info = Stack(false, 9, Glyph("graph", Gold, 21));
+        if (size > 0)
+            info.Children.Add(Strong(T("Đồ thị", "Graph")));
+        if (size >= 2)
+        {
+            if (summary.Parent is StackPanel previous)
+                previous.Children.Remove(summary);
+            info.Children.Add(Rule());
+            info.Children.Add(summary);
+        }
+        var actions = Stack(false, 2,
+            Btn("lock", T("Khóa tất cả", "Lock all"), () => Lock(true)),
+            Btn("unlock", T("Mở khóa tất cả", "Unlock all"), () => Lock(false)), Rule(),
+            Btn("list", title.Text!, ToggleData, true, size == 0 ? null : size == 1 ? T("Cạnh", "Edges") : title.Text, Gold));
+        var caption = FitRow(info);
+        caption.HorizontalAlignment = H.Left;
+        header.Child = Ends(caption, actions);
         string[] icons = ["move", "plus", "connect", "trash"];
-        var controls = Stack(true, 2);
+        var controls = Stack(false, 3);
         for (int k = 0; k < 4; k++)
         {
             int i = k;
-            controls.Children.Add(Btn(icons[i], modes[i], () => Graph.Choose((GraphMode)i), (int)Graph.Mode == i));
+            controls.Children.Add(Btn(icons[i], modes[i], () => Graph.Choose((GraphMode)i), (int)Graph.Mode == i,
+                size == 3 ? modes[i] : null, Gold));
         }
-        controls.Children.Add(Btn("lock", T("Khóa tất cả", "Lock all"), () => Lock(true)));
-        controls.Children.Add(Btn("unlock", T("Mở khóa tất cả", "Unlock all"), () => Lock(false)));
-        controls.Children.Add(Btn("list", title.Text!, ToggleData, data.IsVisible));
+        controls.Children.Add(Rule());
         var color = Btn("palette", T("Màu của phần tử", "Element color"), () =>
         {
             showPalette = !showPalette;
             data.IsVisible = false;
             Refresh();
             Dirty();
-        }, showPalette && selected);
+        }, showPalette && selected, null, Gold);
         color.IsHitTestVisible = selected;
         color.Opacity = selected ? 1 : .42;
         controls.Children.Add(color);
-        rail.Child = new Viewbox { Child = controls, MaxHeight = Math.Max(160, Bounds.Height - 100), StretchDirection = StretchDirection.DownOnly };
+        tools.Child = FitRow(controls);
+        if (zoomValue.Parent is Button previousZoom)
+            previousZoom.Content = null;
+        var zoom = FitRow(ZoomBar(Graph, zoomValue, Graph.FitView));
+        zoom.MaxWidth = size == 0 ? 101 : 175;
+        var tip = Stack(false, 8, Glyph("mouse", Subtle, 16));
+        if (size >= 2)
+        {
+            if (instruction.Parent is StackPanel old)
+                old.Children.Remove(instruction);
+            tip.Children.Add(instruction);
+        }
+        else
+            tip.Children.Add(Label(modes[(int)Graph.Mode]));
+        var left = FitRow(tip);
+        left.HorizontalAlignment = H.Left;
+        footer.Child = Ends(left, zoom);
         palette.IsVisible = showPalette && selected;
         if (palette.IsVisible)
         {
             var text = Graph.Vertex ?? (Graph.Edge!.A + (g.Directed ? " → " : " — ") + Graph.Edge.B);
-            palette.Child = new Viewbox
-            {
-                StretchDirection = StretchDirection.DownOnly,
-                Child = Row(Label(text),
+            palette.Child = FitRow(Row(Strong(text, 12, Gold),
                 Swatch(null, tone == null, () => Graph.Colorize(null)), Palette(tone, Graph.Colorize, async () =>
                 {
                     if (await Pick((Window)TopLevel.GetTopLevel(this)!, tone) is { } value)
                         Graph.Colorize(value);
-                }))
-            };
+                })));
+            Reveal(palette, 6);
         }
     }
     public bool KeyEvent(Key key, bool reverse = false)

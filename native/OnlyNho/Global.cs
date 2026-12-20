@@ -7,7 +7,7 @@ global using Avalonia.Threading;
 global using System.Text.Json;
 global using System.Text.Json.Serialization;
 global using SkiaSharp;
-global using static Mambo.UI;
+global using static OnlyNho.UI;
 global using P = Avalonia.Point;
 global using Path = System.IO.Path;
 global using H = Avalonia.Layout.HorizontalAlignment;

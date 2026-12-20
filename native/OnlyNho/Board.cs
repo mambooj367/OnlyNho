@@ -1,4 +1,4 @@
-namespace Mambo;
+namespace OnlyNho;
 
 enum Tool { Pen, Eraser, Select, Text, Pan, Line }
 sealed record BoardState(Item[] Items, View View, Tool Tool, string Color, int Width, int Eraser, bool Square, bool Palette, string FileName);
@@ -16,9 +16,10 @@ sealed class Board : Surface
     public Action<P, int> Cycle = (_, _) => { };
     public Item? Editing;
     public Dictionary<string, Item> Selected = new();
+
     readonly Dictionary<string, Item> rests = new();
     public Item? Only => Selected.Count == 1 ? Selected.Values.First() : null;
-    public BoardState State() => new(Items, View, Mode, Tone, WidthPx, Eraser, Square, Palette, FileName);
+    public BoardState State() => new(Items, Destination, Mode, Tone, WidthPx, Eraser, Square, Palette, FileName);
     public void Restore(BoardState s)
     {
         Document.Validate(s.Items);
@@ -33,14 +34,16 @@ sealed class Board : Surface
         FileName = s.FileName;
         Refresh();
     }
+    readonly Cursor hiddenCursor = new(StandardCursorType.None), cross = new(StandardCursorType.Cross),
+        panCursor = new(StandardCursorType.Hand), textCursor = new(StandardCursorType.Ibeam);
     public void Refresh()
     {
         Cursor = Mode switch
         {
-            Tool.Eraser => new Cursor(StandardCursorType.None),
-            Tool.Pen or Tool.Line => new Cursor(StandardCursorType.Cross),
-            Tool.Pan => new Cursor(StandardCursorType.Hand),
-            Tool.Text => new Cursor(StandardCursorType.Ibeam),
+            Tool.Pen or Tool.Eraser => hiddenCursor,
+            Tool.Line => cross,
+            Tool.Pan => panCursor,
+            Tool.Text => textCursor,
             _ => Cursor.Default
         };
         UpdateSelectionCursor();
@@ -48,10 +51,19 @@ sealed class Board : Surface
         Change();
         ControlsChanged();
     }
+    public bool MultiSelect { get; private set; }
+    string? toggleOnClick;
+    public void ToggleMultiSelect()
+    {
+        MultiSelect = !MultiSelect;
+        ControlsChanged();
+        Focus();
+    }
     public void Clear() { Selected.Clear(); rests.Clear(); }
     public void Choose(Tool tool)
     {
         Cancel();
+        MultiSelect = false;
         Mode = tool;
         if (tool != Tool.Select)
             Clear();
@@ -73,14 +85,29 @@ sealed class Board : Surface
         { Cycle(at, -Math.Sign(delta)); return true; }
         return false;
     }
-    public void Fit()
+    View? fitted;
+    WeakReference<Item[]>? fittedItems;
+    public Board()
+    {
+        Cursor = hiddenCursor;
+        SizeChanged += (_, _) =>
+        {
+            if (fitted == View && fittedItems != null && fittedItems.TryGetTarget(out var current) && current == Items && !Held && Bounds is { Width: > 0, Height: > 0 })
+                Fit();
+        };
+    }
+    public void Fit() => SetView(FitView());
+    public View FitView()
     {
         if (Items.Length == 0)
-        { SetView(View.Default); return; }
+        return View.Default;
         var b = Item.Extent(Items);
-        var s = Math.Clamp(Math.Min((Bounds.Width - 48) / Math.Max(1, b.Width), (Bounds.Height - 48) / Math.Max(1, b.Height)), .12, 1);
+        var s = Math.Clamp(Math.Min((Bounds.Width - 48) / Math.Max(1, b.Width), (Bounds.Height - 144) / Math.Max(1, b.Height)), .12, 1);
         var d = Center - b.Center * s;
-        SetView(new(d.X, d.Y, s));
+        var goal = new View(d.X, d.Y, s);
+        fitted = goal;
+        fittedItems = new(Items);
+        return goal;
     }
     public void Replay(bool redo)
     {
@@ -187,23 +214,65 @@ sealed class Board : Surface
     Rect selection;
     P? cursor;
     readonly Cursor resizeCursor = new(StandardCursorType.BottomRightCorner);
+    static Rect PaintedBounds(Item item) => item.Kind == "table"
+        ? item.Box.Inflate(item.LineWidth / 2).TransformToAABB(item.Matrix)
+        : item.Bounds;
+    static Rect SelectionFrame(View view, IEnumerable<Item> items) =>
+        SelectionFrame(view, items.Select(PaintedBounds).DefaultIfEmpty().Aggregate((a, b) => a.Union(b)));
+    // Apply padding after projection so the gap stays fixed in screen units.
+    static Rect SelectionFrame(View view, Rect bounds) => view.Screen(bounds).Inflate(6);
     static bool OnResizeHandle(P at, Rect screenBounds) => Len(at - screenBounds.BottomRight) < 10;
+
+    static P RotationHandle(Rect frame) => new(frame.Center.X, frame.Y - 22);
+    static bool OnRotationHandle(P at, Rect frame) => Len(at - RotationHandle(frame)) < 10;
+    static readonly Lazy<Cursor> RotateCursor = new(() =>
+    {
+        using var bitmap = new SKBitmap(32, 32);
+        using var canvas = new SKCanvas(bitmap);
+        canvas.Clear(SKColors.Transparent);
+        using var arrow = new SKPath();
+        arrow.AddArc(new SKRect(6, 6, 26, 26), 42, 300);
+        arrow.MoveTo(19, 11);
+        arrow.LineTo(26, 14);
+        arrow.LineTo(28, 6);
+        using var pen = Ink.Pen(SKColors.Black, 5);
+        canvas.DrawPath(arrow, pen);
+        pen.Color = SKColors.White;
+        pen.StrokeWidth = 2.5f;
+        canvas.DrawPath(arrow, pen);
+        using var png = bitmap.Encode(SKEncodedImageFormat.Png, 100);
+        using var stream = png.AsStream();
+        using var image = new Avalonia.Media.Imaging.Bitmap(stream);
+        return new Cursor(image, new PixelPoint(16, 16));
+    });
 
     void UpdateSelectionCursor()
     {
         if (Mode != Tool.Select)
             return;
-        bool resize = drag == Drag.Scale ||
-            (drag == Drag.None && Editing == null && Selected.Count > 0 && cursor is P at &&
-             OnResizeHandle(at, View.Screen(Item.Extent(Selected.Values))));
-        Cursor = resize ? resizeCursor : Cursor.Default;
+        if (drag == Drag.None && Editing == null && Selected.Count > 0 && cursor is P at)
+        {
+            var frame = SelectionFrame(View, Selected.Values);
+            if (OnRotationHandle(at, frame))
+            { Cursor = RotateCursor.Value; return; }
+            if (OnResizeHandle(at, frame))
+            { Cursor = resizeCursor; return; }
+        }
+        Cursor = drag switch
+        {
+            Drag.Rotate => RotateCursor.Value,
+            Drag.Scale => resizeCursor,
+            _ => Cursor.Default
+        };
     }
 
     bool straight;
     readonly List<P> points = [];
     readonly List<SKPath> segments = [];
-    readonly HashSet<string> removed = [];
-    readonly Dictionary<string, List<Cut>> cuts = [];
+    EraserStroke? erase;
+    BoardPatch? patch;
+    P previousRaw;
+    public bool Smooth = true;
     Dictionary<string, Item>? transformed;
     const int Chunk = 96;
     void Select(Item item, P? at, Rect area)
@@ -214,6 +283,9 @@ sealed class Board : Surface
         if (rest != null)
             rests[item.Id] = rest;
     }
+    bool OtherPart(Item hit) => rests.ContainsKey(hit.Id) && !Ink.Hit(Selected[hit.Id], start, 5 / View.Scale);
+    protected override bool SmoothPan => true;
+    protected override bool Panning => drag == Drag.Pan;
     protected override void Start(P at, bool middle, KeyModifiers mods, int clicks)
     {
         if (Editing is { } edit)
@@ -226,36 +298,57 @@ sealed class Board : Surface
         {
             drag = Drag.Ink;
             straight = Mode == Tool.Line;
+            previousRaw = start;
             points.Add(start);
         }
         else if (Mode == Tool.Eraser)
         {
             drag = Drag.Erase;
+            erase = new EraserStroke(Items);
             Erase(start, start, Shift(mods));
         }
         else if (Mode == Tool.Text)
         {
-            double w = Math.Min(220, Bounds.Width * .90 / View.Scale), h = Math.Min(90, Bounds.Height * .90 / View.Scale);
+            var note = Ink.NewText("", Tone);
             var edge = View.World(Area.BottomRight);
             Mode = Tool.Select;
             Clear();
-            Edit(new Item { Kind = "text", Color = Tone, Text = "", X = Math.Min(start.X, edge.X - w), Y = Math.Min(start.Y, edge.Y - h), Width = w, Height = h });
+            Edit(note with { X = Math.Min(start.X, edge.X - note.Width), Y = Math.Min(start.Y, edge.Y - note.Height) });
         }
         else
         {
             selection = Item.Extent(Selected.Values);
-            var r = View.Screen(selection);
-            if (Selected.Count > 0 && OnResizeHandle(at, r))
-                drag = Drag.Scale;
-            else if (Selected.Count > 0 && Len(at - new P(r.Center.X, r.Y - 22)) < 10)
+            var r = SelectionFrame(View, Selected.Values);
+            if (Selected.Count > 0 && OnRotationHandle(at, r))
                 drag = Drag.Rotate;
+            else if (Ctrl(mods) || MultiSelect)
+            {
+                var hit = Items.LastOrDefault(i => Ink.Hit(i, start, 5 / View.Scale));
+                if (hit == null)
+                    drag = Drag.Box;
+                else
+                {
+                    if (!Selected.ContainsKey(hit.Id))
+                        Select(hit, start, default);
+                    else if (OtherPart(hit))
+                    {
+                        Selected[hit.Id] = hit;
+                        rests.Remove(hit.Id);
+                    }
+                    else
+                        toggleOnClick = hit.Id;
+                    selection = Item.Extent(Selected.Values);
+                    drag = Drag.Move;
+                }
+            }
+            else if (Selected.Count > 0 && OnResizeHandle(at, r))
+                drag = Drag.Scale;
             else
             {
                 var hit = Items.LastOrDefault(i => Ink.Hit(i, start, 5 / View.Scale));
                 if (hit?.Kind == "text" && clicks >= 2)
                 { Clear(); Selected[hit.Id] = hit; Edit(hit); return; }
-                if (Selected.Count == 0 || !r.Contains(at) ||
-                  (hit != null && rests.ContainsKey(hit.Id) && !Ink.Hit(Selected[hit.Id], start, 5 / View.Scale)))
+                if (Selected.Count == 0 || !r.Contains(at) || (hit != null && OtherPart(hit)))
                 {
                     Clear();
                     if (hit != null)
@@ -269,30 +362,27 @@ sealed class Board : Surface
         }
         InvalidateVisual();
     }
-    void Erase(P a, P b, bool whole)
+    void Erase(P a, P b, bool whole) => erase!.Sweep(a, b, Eraser / View.Scale, Square, whole);
+
+    void Sample(P p)
     {
-        double size = Eraser / View.Scale;
-        var sweep = Box(a, b).Inflate(size / 2);
-        foreach (var item in Items)
+        // Smooth only the interior sample once both neighbours exist. Keep the
+        // raw tip, sharp fast corners and the first and last positions intact.
+        if (Smooth && points.Count >= 2)
         {
-            if (item.Kind != "ink" || removed.Contains(item.Id) || !item.Bounds.Intersects(sweep) || !item.Matrix.TryInvert(out var inv))
-                continue;
-            var cut = new Cut(a, b, size, Square ? "square" : "round", item.Transform == null ? null : Item.ArrayOf(inv));
-            using var path = Ink.Sweep(cut);
-            if (!Ink.Touches(item, path))
-                continue;
-            if (whole)
-            { removed.Add(item.Id); continue; }
-            if (!cuts.TryGetValue(item.Id, out var list))
-                cuts[item.Id] = list = [];
-            list.Add(cut);
+            var offset = (previousRaw + p) * .5 - last;
+            double distance = Len(offset) * View.Scale;
+            double weight = .48 / (1 + distance * distance / 9);
+            points[^1] = last + offset * weight;
         }
+        previousRaw = last;
+        points.Add(p);
     }
     protected override void Hover(P? at)
     {
         cursor = at;
         UpdateSelectionCursor();
-        if (Mode == Tool.Eraser)
+        if (Mode is Tool.Pen or Tool.Eraser)
             InvalidateVisual();
     }
     protected override void Move(P at, KeyModifiers mods)
@@ -301,19 +391,23 @@ sealed class Board : Surface
         if (drag == Drag.None)
             return;
         if (drag == Drag.Pan)
-        { View = View.Shift(at - View.Screen(start)); ChangedView(); return; }
+        { PanTo(View.Shift(at - View.Screen(start))); return; }
         switch (drag)
         {
             case Drag.Ink:
                 straight = Mode == Tool.Line || Shift(mods);
                 if (p != last)
-                    points.Add(p);
+                    Sample(p);
                 break;
             case Drag.Erase:
                 if (p != last)
                     Erase(last, p, Shift(mods));
                 break;
             case Drag.Move:
+                if (toggleOnClick != null && Len(p - start) * View.Scale < 3)
+                    break;
+                toggleOnClick = null;
+                goto case Drag.Rotate;
             case Drag.Rotate:
             case Drag.Scale:
                 if (p != start || transformed != null)
@@ -336,6 +430,14 @@ sealed class Board : Surface
         {
             if (drag == Drag.Move)
                 return i.Move(d);
+            if (drag == Drag.Scale && Selected.Count == 1 && i.Kind == "text")
+            {
+                int size = (int)Math.Clamp(Math.Round(i.Size * factor), 8, 128);
+                if (size == i.Size)
+                    return i;
+                var resized = Ink.FitText(i with { FontSize = size });
+                return resized.Move(selection.TopLeft - resized.Bounds.TopLeft);
+            }
             if (drag == Drag.Scale && Selected.Count == 1 && i.Kind != "ink" && i.Transform == null)
             {
                 double scale = Math.Clamp(factor, 16 / Math.Min(i.Width, i.Height), Math.Max(16 / Math.Min(i.Width, i.Height), 16000 / Math.Max(i.Width, i.Height)));
@@ -363,43 +465,36 @@ sealed class Board : Surface
                     History.Commit([.. Items, new Item { Kind = "ink", Width = WidthPx, Color = Tone, Points = straight && start != last ? [start, last] : points.ToArray() }]);
                     break;
                 case Drag.Erase:
-                    if (cuts.Count + removed.Count > 0)
+                    if (erase is { Changed: true })
                     {
-                        var next = new List<Item>();
-                        foreach (var i in Items)
-                        {
-                            if (removed.Contains(i.Id))
-                                continue;
-                            if (cuts.TryGetValue(i.Id, out var list))
-                            {
-                                var result = i with { Cuts = [.. i.Cuts ?? [], .. list] };
-                                if (!Ink.Mask(result).Region.IsEmpty)
-                                    next.Add(result);
-                            }
-                            else
-                                next.Add(i);
-                        }
-                        History.Commit(next.ToArray());
+                        var next = erase.Commit();
+                        patch = erase.Trail == null ? erase.Removal : new BoardPatch(erase.BaseItems, next, erase.Damage);
+                        History.Commit(next);
                     }
                     break;
                 case Drag.Box:
                     var area = Box(start, last);
                     if (Len(last - start) * View.Scale >= 3)
-                    foreach (var i in Items)
-                    if (area.Intersects(i.Bounds))
-                        Select(i, null, area);
+                        foreach (var i in Items)
+                            if (area.Intersects(i.Bounds) && !Selected.ContainsKey(i.Id))
+                                Select(i, null, area);
                     break;
                 case Drag.Move:
                 case Drag.Rotate:
                 case Drag.Scale:
-                    if (transformed != null)
+                    if (toggleOnClick != null)
+                    {
+                        Selected.Remove(toggleOnClick);
+                        rests.Remove(toggleOnClick);
+                    }
+                    else if (transformed != null)
                         Replace(i => transformed[i.Id]);
                     break;
             }
+        toggleOnClick = null;
         points.Clear();
         segments.Clear();
-        cuts.Clear();
-        removed.Clear();
+        erase = null;
         transformed = null;
         Hover(cancel ? null : at);
         if (kind != Drag.None)
@@ -408,12 +503,14 @@ sealed class Board : Surface
     }
     Item[] Visible()
     {
-        if (transformed == null && cuts.Count == 0 && removed.Count == 0 && Editing == null)
+        if (erase != null)
+            return erase.BaseItems;
+        if (transformed == null && Editing == null)
             return Items;
         var list = new List<Item>();
         foreach (var i in Items)
         {
-            if (i.Id == Editing?.Id || removed.Contains(i.Id))
+            if (i.Id == Editing?.Id)
                 continue;
             if (transformed != null && transformed.TryGetValue(i.Id, out var next))
             {
@@ -421,25 +518,31 @@ sealed class Board : Surface
                     list.Add(rest);
                 list.Add(next);
             }
-            else if (cuts.TryGetValue(i.Id, out var added))
-                list.Add(i with { Cuts = [.. i.Cuts ?? [], .. added] });
             else
                 list.Add(i);
         }
         return list.ToArray();
     }
     readonly BoardLayer layer = new();
-    internal override Action<SKCanvas> Snapshot()
+    internal override Action<SKCanvas> Snapshot() => Snapshot(true);
+    internal Action<SKCanvas> Snapshot(bool showCursor)
     {
         var view = View;
         var size = Bounds.Size;
         var list = Visible();
-        bool panning = drag == Drag.Pan;
-        bool stable = !Zooming && list == Items;
+        bool panning = Panning || PanAnimating;
+        bool stable = !Zooming && (list == Items || erase != null);
+        var preview = erase?.Trail;
+        if (patch?.After != Items)
+            patch = null;
+        var update = erase?.Removal ?? patch;
         var select = Mode == Tool.Select && Selected.Count > 0 && Editing == null;
-        var sel = select ? view.Screen(Item.Extent((transformed ?? Selected).Values)) : default;
+        var sel = select ? SelectionFrame(view, (transformed ?? Selected).Values) : default;
+        var individual = select && Selected.Count is > 1 and <= 256
+            ? (transformed ?? Selected).Values.Select(i => SelectionFrame(view, PaintedBounds(i))).ToArray() : [];
         var box = drag == Drag.Box ? view.Screen(Box(start, last)) : default;
-        var eraser = Mode == Tool.Eraser ? cursor : null;
+        var tip = showCursor && Mode == Tool.Pen ? cursor : null;
+        var eraser = showCursor && Mode == Tool.Eraser ? cursor : null;
         var square = Square;
         double radius = Eraser * .5;
         var width = WidthPx;
@@ -464,7 +567,8 @@ sealed class Board : Surface
         }
         return c =>
         {
-            layer.Paint(c, size, view, list, stable, panning);
+            layer.Paint(c, size, view, list, stable, panning, update);
+            layer.Preview(c, size, view, list, preview);
             using var pen = Ink.Pen(SKColors.White, 1);
             c.Save();
             c.Translate((float)view.X, (float)view.Y);
@@ -483,8 +587,15 @@ sealed class Board : Surface
             pen.Style = SKPaintStyle.Stroke;
             if (select)
             {
+                using var dash = SKPathEffect.CreateDash([6f, 4f], 0);
+                pen.PathEffect = dash;
+                pen.Color = pen.Color.WithAlpha(128);
+                foreach (var outline in individual)
+                    c.DrawRect(outline.Sk(), pen);
+                pen.Color = pen.Color.WithAlpha(255);
                 c.DrawRect(sel.Sk(), pen);
-                var top = new P(sel.Center.X, sel.Y - 22);
+                pen.PathEffect = null;
+                var top = RotationHandle(sel);
                 c.DrawLine(new P(sel.Center.X, sel.Y).Sk(), top.Sk(), pen);
                 using var fill = new SKPaint { Color = SKColor.Parse(PanelColor), IsAntialias = true };
                 foreach (var p in new[] { sel.BottomRight, top })
@@ -497,14 +608,43 @@ sealed class Board : Surface
                 pen.Color = pen.Color.WithAlpha(20);
                 c.DrawRect(box.Sk(), pen);
             }
+            if (tip is { } point)
+            {
+                // Keep the outside edge aligned with the round stroke cap.
+                float r = (float)(width * view.Scale / 2);
+                pen.Color = SKColors.White;
+                if (r <= 1)
+                {
+                    pen.Style = SKPaintStyle.Fill;
+                    c.DrawCircle(point.Sk(), r, pen);
+                }
+                else
+                {
+                    pen.Style = SKPaintStyle.Stroke;
+                    pen.StrokeWidth = 1;
+                    c.DrawCircle(point.Sk(), r - .5f, pen);
+                    if (r > 2)
+                    {
+                        pen.Color = SKColors.Black.WithAlpha(190);
+                        pen.StrokeWidth = Math.Min(1, r - 2);
+                        c.DrawCircle(point.Sk(), r - 1 - pen.StrokeWidth / 2, pen);
+                    }
+                }
+            }
             if (eraser is { } a)
             {
                 pen.Style = SKPaintStyle.Stroke;
-                pen.Color = SKColors.White;
-                if (square)
-                    c.DrawRect(new Rect(a.X - radius, a.Y - radius, 2 * radius, 2 * radius).Sk(), pen);
-                else
-                    c.DrawCircle(a.Sk(), (float)radius, pen);
+                void Outline(SKColor color, float thickness)
+                {
+                    pen.Color = color;
+                    pen.StrokeWidth = thickness;
+                    if (square)
+                        c.DrawRect(new Rect(a.X - radius, a.Y - radius, 2 * radius, 2 * radius).Sk(), pen);
+                    else
+                        c.DrawCircle(a.Sk(), (float)radius, pen);
+                }
+                Outline(SKColors.Black.WithAlpha(155), 3);
+                Outline(SKColors.White, 1.4f);
             }
         };
     }
