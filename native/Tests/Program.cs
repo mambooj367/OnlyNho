@@ -93,6 +93,7 @@ void ClickControl(Control c)
 }
 Button Find(string name) => w.GetVisualDescendants().OfType<Button>().First(x => x.IsEffectivelyVisible && ToolTip.GetTip(x)?.ToString()?.StartsWith(name) == true);
 Check(w.Title == "OnlyNho" && typeof(Studio).Assembly.GetName().Name == "OnlyNho", "OnlyNho window and assembly");
+Check(typeof(Studio).Assembly.GetName().Version == new Version(3, 0, 0, 0), "OnlyNho 3.0.0 assembly version");
 var b = w.Pad.Board;
 var graph = w.Network.Graph;
 P BoardPoint(P p) => b.TranslatePoint(p, w)!.Value;

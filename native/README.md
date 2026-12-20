@@ -1,10 +1,10 @@
-# OnlyNho 2.0.0 Preview 2
+# OnlyNho 3.0.0
 
-Bản thử nghiệm cho Windows x64 với giao diện mới cho Bảng vẽ, Đồ thị và Chia đôi. Bản này dùng Avalonia 11.3.18, SkiaSharp 2.88.9 và .NET 10. Giao diện chạy trực tiếp trên desktop. Không cần WebView2, trình duyệt, máy chủ HTTP hoặc bộ runtime .NET cài riêng khi dùng bản EXE đã đóng gói.
+Bản dành cho Windows x64 với giao diện mới cho Bảng vẽ, Đồ thị và Chia đôi. Bản này dùng Avalonia 11.3.18, SkiaSharp 2.88.9 và .NET 10. Giao diện chạy trực tiếp trên desktop. Không cần WebView2, trình duyệt, máy chủ HTTP hoặc bộ runtime .NET cài riêng khi dùng bản EXE đã đóng gói.
 
-## Dùng thử
+## Cách sử dụng
 
-Chạy tệp EXE trên Windows 10/11 x64. Đây là bản thử nghiệm chưa ký Authenticode. Một số thư viện native được .NET tự giải nén vào thư mục tạm khi chạy lần đầu.
+Chạy tệp EXE trên Windows 10/11 x64. Tệp chưa được ký Authenticode. Một số thư viện native được .NET tự giải nén vào thư mục tạm khi chạy lần đầu.
 
 - **Bảng vẽ** luôn mở khi khởi động. Bảng có bút, đường thẳng, tẩy tròn hoặc vuông, chọn từng phần sau khi tẩy, kéo, đổi kích thước, xoay, lật, chữ nhiều màu, ảnh và bảng. Nét vẽ dùng đường cong vector. Bảng lớn giữ một lớp hình ở đúng độ phân giải hiện tại. Khi zoom, đổi DPI hoặc kết thúc kéo, ứng dụng dựng lại từ vector.
 - **Ô chữ** mới dùng Consolas và tự co giãn theo nội dung. Nhấn Enter để xuống dòng. Kéo góc dưới bên phải để thay đổi cỡ chữ từ 8 đến 128 px.
@@ -14,8 +14,8 @@ Chạy tệp EXE trên Windows 10/11 x64. Đây là bản thử nghiệm chưa k
 - **Tẩy** dùng chỉ mục không gian để tìm nét gần con trỏ. Khi kéo, ứng dụng hiển thị phần giấy và các đối tượng bên dưới vùng tẩy. Khi thả, ứng dụng ghi thay đổi vào dữ liệu vector và tính lại vùng ảnh hưởng. Nhấn Esc để hủy khi đang kéo.
 - **Đồ thị** hỗ trợ đồ thị có hướng, trọng số, cạnh song song, khuyên, đỉnh cô lập, màu đỉnh và cạnh, khóa đỉnh, bố cục tự do và xếp cây theo gốc. Mỗi dòng trong danh sách cạnh có dạng `u`, `u v` hoặc `u v w`. Giới hạn 100 đỉnh, 400 cạnh.
 - **Chia đôi** đặt hai công cụ cạnh nhau. Kéo vạch giữa để chia lại diện tích hoặc nhấp đúp để chia đều. Hai tab riêng và chế độ chia đôi dùng chung nội dung.
-- **Dữ liệu** được lưu vào `%LOCALAPPDATA%\OnlyNho\Preview2\workspace.json`. Bản thử nghiệm giữ bản nháp riêng. Để chuyển bảng cũ, hãy lưu `.mambo-board` ở bản cũ rồi mở trong bản mới. Lịch sử hoàn tác tối đa 512 bước trong phiên. Bản nháp không lưu lịch sử.
-- **Cập nhật** thủ công trong thời gian thử nghiệm.
+- **Dữ liệu** được lưu vào `%LOCALAPPDATA%\OnlyNho\Preview2\workspace.json`. Phiên bản 3.0.0 tiếp tục dùng bản nháp đã lưu ở Preview 2. Để chuyển bảng cũ, hãy lưu `.mambo-board` ở bản cũ rồi mở trong bản mới. Lịch sử hoàn tác tối đa 512 bước trong phiên. Bản nháp không lưu lịch sử.
+- **Cập nhật** thủ công.
 
 Bảng mới dùng đuôi `.onlynho-board`. OnlyNho vẫn đọc `.mambo-board` và sao chép bản nháp Preview 2 cũ khi chưa có bản nháp riêng.
 

@@ -436,8 +436,8 @@ sealed class Studio : Window
             reduce.IsCheckedChanged += (_, _) => { Reduced = reduce.IsChecked == true; Dirty(); };
             content.Children.Add(reduce);
             content.Children.Add(new Border { Height = 1, Background = B(Line) });
-            content.Children.Add(Strong("OnlyNho    2.0.0 Preview 2", 14));
-            content.Children.Add(Label(T("Bản thử nghiệm cập nhật thủ công.", "Preview builds update manually.")));
+            content.Children.Add(Strong("OnlyNho    3.0.0", 14));
+            content.Children.Add(Label(T("Cập nhật thủ công.", "Updates are manual.")));
             content.Children.Add(Btn("book", "Licenses", async () =>
             {
                 using var stream = Asset("Notices.txt");
