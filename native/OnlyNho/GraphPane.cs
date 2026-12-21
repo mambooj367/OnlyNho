@@ -55,13 +55,15 @@ sealed class GraphPane : Grid
     public GraphPane()
     {
         ClipToBounds = true;
-        RowDefinitions = new("52,*,54");
+        RowDefinitions = new("52,*,Auto,54");
         Children.Add(header);
-        Grid.SetRow(footer, 2);
+        Grid.SetRow(footer, 3);
         Children.Add(footer);
         foreach (var c in new Control[] { Graph, hint, tools, palette, data })
         {
-            Grid.SetRow(c, 1);
+            // Reserve space below the edge list without resizing the graph itself.
+            Grid.SetRow(c, c == palette ? 2 : 1);
+            if (c != data && c != palette) Grid.SetRowSpan(c, 2);
             Children.Add(c);
         }
         Graph.ShowZoom = n => zoomValue.Text = n + "%";
@@ -71,7 +73,7 @@ sealed class GraphPane : Grid
         palette.IsVisible = data.IsVisible = false;
         tools.Margin = new(8, 14, 8, 0);
         palette.Margin = new(8, 0, 8, 12);
-        data.Margin = new(8, 8, 12, 8);
+
         Graph.Change = () => Dirty();
         Graph.Updated = refresh => { if (refresh) Sync(); Refresh(); };
         input.SetValue(ScrollViewer.HorizontalScrollBarVisibilityProperty, ScrollBarVisibility.Auto);
@@ -142,7 +144,6 @@ sealed class GraphPane : Grid
     {
         if (!Opened(data))
         {
-            showPalette = false;
             Reveal(data);
             input.Focus();
         }
@@ -217,6 +218,7 @@ sealed class GraphPane : Grid
         if (barKey == key)
             return;
         barKey = key;
+        data.Margin = new(8, focusMode ? 8 : 70, 12, 12);
         var info = Stack(false, 9, Glyph("graph", Gold, 21));
         if (size > 0)
             info.Children.Add(Strong(T("Đồ thị", "Graph")));
@@ -242,44 +244,62 @@ sealed class GraphPane : Grid
             controls.Children.Add(Btn(icons[i], modes[i], () => Graph.Choose((GraphMode)i), (int)Graph.Mode == i,
                 size == 3 ? modes[i] : null, Gold));
         }
-        controls.Children.Add(Rule());
         var color = Btn("palette", T("Màu của phần tử", "Element color"), () =>
         {
             showPalette = !showPalette;
-            CloseData();
             Graph.Focus();
             Refresh();
             Dirty();
-        }, showPalette && selected, null, Gold);
-        color.IsHitTestVisible = selected;
-        color.Opacity = selected ? 1 : .42;
-        controls.Children.Add(color);
+        }, showPalette, focusMode && size >= 2 ? T("Tô màu", "Color") : null, Gold);
+        if (!focusMode)
+        {
+            controls.Children.Add(Rule());
+            controls.Children.Add(color);
+        }
         tools.Child = FitRow(controls);
         if (zoomValue.Parent is Button previousZoom)
             previousZoom.Content = null;
         var zoom = FitRow(ZoomBar(Graph, zoomValue, Graph.FitView));
         zoom.MaxWidth = size == 0 ? 101 : 175;
-        var tip = Stack(false, 8, Glyph("mouse", Subtle, 16));
-        if (size >= 2)
+        var tip = Stack(false, 8);
+        if (focusMode)
+        {
+            tip.Children.Add(color);
+            tip.Children.Add(Btn("list", title.Text!, ToggleData, Opened(data), size >= 2 ? title.Text : null, Gold));
+        }
+        if (!focusMode || size >= 3)
+            tip.Children.Add(Glyph("mouse", Subtle, 16));
+        if (size >= (focusMode ? 3 : 2))
         {
             if (instruction.Parent is StackPanel old)
                 old.Children.Remove(instruction);
             tip.Children.Add(instruction);
         }
-        else
+        else if (!focusMode)
             tip.Children.Add(Label(modes[(int)Graph.Mode]));
         var left = FitRow(tip);
         left.HorizontalAlignment = H.Left;
         footer.Child = Ends(left, zoom);
-        if (showPalette && selected)
+        if (showPalette)
         {
-            var text = Graph.Count > 1 ? counts : Graph.Vertex ?? (Graph.Edge!.A + (g.Directed ? " → " : " — ") + Graph.Edge.B);
-            palette.Child = FitRow(Row(Strong(text, 12, Gold),
-                Swatch(null, !mixed && tone == null, () => Graph.Colorize(null)), Palette(tone, Graph.Colorize, async () =>
+            var text = !selected ? T("Chọn đỉnh hoặc cạnh", "Select vertices or edges") :
+                Graph.Count > 1 ? counts : Graph.Vertex ?? (Graph.Edge!.A + (g.Directed ? " → " : " — ") + Graph.Edge.B);
+            void ApplyColor(string? value)
+            {
+                Graph.Focus();
+                Graph.Colorize(value);
+            }
+            var colors = Row(Swatch(null, selected && !mixed && tone == null, () => ApplyColor(null)),
+                Palette(tone, ApplyColor, async () =>
                 {
                     if (await Pick((Window)TopLevel.GetTopLevel(this)!, tone) is { } value)
-                        Graph.Colorize(value);
-                })));
+                        ApplyColor(value);
+                }));
+            colors.IsEnabled = selected;
+            colors.Opacity = selected ? 1 : .55;
+            var label = Strong(text, 12, Gold);
+            label.HorizontalAlignment = H.Center;
+            palette.Child = size < 2 ? Col(label, FitRow(colors)) : FitRow(Row(label, colors));
             if (!Opened(palette)) Reveal(palette, 6);
         }
         else Dismiss(palette);

@@ -1271,7 +1271,42 @@ Check(b.Area.Contains(b.View.Screen(Item.Extent(b.Items))), "Fitted drawing stay
 KeyTap(Key.F11);
 Check(BoardPoint(default).Y == 0 && GraphPoint(default).Y == 0 &&
     !w.GetVisualDescendants().OfType<Button>().Any(x => x.IsEffectivelyVisible && ToolTip.GetTip(x)?.ToString()?.StartsWith("Eraser") == true), "Full screen hides both split headers");
-KeyTap(Key.F11);
+{
+    Button GraphButton(string tip) => w.Network.GetVisualDescendants().OfType<Button>()
+        .First(c => c.IsEffectivelyVisible && ToolTip.GetTip(c)?.ToString() == tip);
+    var edgeBox = w.Network.GetVisualDescendants().OfType<TextBox>().Single(t => t.AcceptsReturn);
+    Check(edgeBox.IsEffectivelyVisible && !GraphButton("rose").IsEffectivelyEnabled, "F11 keeps both panels open with no selection");
+    ClickControl(GraphButton("Edge list"));
+    KeyTap(Key.Escape);
+    ClickControl(GraphButton("Element color"));
+    KeyTap(Key.A, RawInputModifiers.Control);
+    ClickControl(GraphButton("Edge list"));
+    Check(edgeBox.IsEffectivelyVisible && GraphButton("rose").IsEffectivelyEnabled, "F11 opens edge list without closing palette");
+    var edgePanel = edgeBox.GetVisualAncestors().OfType<Border>().First(x => x.Parent == w.Network);
+    var colorPanel = GraphButton("rose").GetVisualAncestors().OfType<Border>().First(x => x.Parent == w.Network);
+    Check(edgePanel.Bounds.Bottom <= colorPanel.Bounds.Top && colorPanel.Bounds.Height > 0, "Compact split panels do not overlap");
+    ClickControl(GraphButton("rose"));
+    Check(graph.Count > 0 && graph.SelectedTones.All(t => t == "rose") && edgeBox.IsEffectivelyVisible, "Color a selection without closing edge list");
+    ClickControl(GraphButton("Element color"));
+    Check(edgeBox.IsEffectivelyVisible && !colorPanel.IsVisible, "Hide only palette in full screen");
+    ClickControl(GraphButton("Element color"));
+    Check(edgeBox.IsEffectivelyVisible && colorPanel.IsVisible, "Open palette over existing edge list");
+    Shot("graph-both-compact");
+    w.Width = 1440;
+    w.Height = 900;
+    Pump();
+    Shot("graph-both-fullscreen");
+    KeyTap(Key.F11);
+    Check(colorPanel.IsVisible && edgeBox.IsEffectivelyVisible, "Both panels survive leaving full screen");
+    ClickControl(GraphButton("Edge list"));
+    Check(!edgeBox.IsEffectivelyVisible && colorPanel.IsVisible, "Hide only edge list in windowed mode");
+    ClickControl(GraphButton("Edge list"));
+    Check(edgeBox.IsEffectivelyVisible && colorPanel.IsVisible, "Both panels in windowed mode");
+    KeyTap(Key.Escape);
+    w.Width = 810;
+    w.Height = 550;
+    Pump();
+}
 Check(Find("Eraser") != null, "Restore header tools");
 KeyTap(Key.F1);
 Check(Find("Close") != null, "Keyboard shortcut reference");

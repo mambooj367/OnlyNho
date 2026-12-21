@@ -48,7 +48,7 @@ Bảng mới dùng đuôi `.onlynho-board`. OnlyNho vẫn đọc `.mambo-board` 
 | Delete trong đồ thị | Xóa các đỉnh, cạnh đang chọn và các cạnh nối với đỉnh bị xóa |
 | Delete hoặc Backspace | Xóa vùng chọn ở công cụ đang dùng |
 
-Trong đồ thị, dùng bảng màu để tô toàn bộ phần đang chọn. Hai nút khóa và mở khóa áp dụng cho các đỉnh được chọn. Khi không chọn đỉnh nào, cả hai nút áp dụng cho mọi đỉnh. **Xếp dạng cây** giữ danh sách cạnh mở để bạn thử các gốc khác nhau. Nhấn Esc để đóng bảng và bỏ chọn.
+Trong đồ thị, dùng bảng màu để tô toàn bộ phần đang chọn. Bạn có thể mở bảng màu và danh sách cạnh cùng lúc, rồi đóng riêng từng bảng. Khi bật toàn màn hình bằng **F11**, cả hai nút nằm ở thanh dưới của đồ thị. Hai nút khóa và mở khóa áp dụng cho các đỉnh được chọn. Khi không chọn đỉnh nào, cả hai nút áp dụng cho mọi đỉnh. **Xếp dạng cây** giữ danh sách cạnh mở để bạn thử các gốc khác nhau. Nhấn Esc để đóng bảng và bỏ chọn.
 
 ## Dựng lại và kiểm thử
 
