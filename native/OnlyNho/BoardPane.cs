@@ -46,6 +46,7 @@ sealed class BoardPane : Grid
         tools.Margin = new(6, 0);
         bottom.SizeChanged += (_, _) => PositionSymbols();
         Board.SizeChanged += (_, _) => PositionSymbols();
+        bottom.IsVisible = false;
         bottom.VerticalAlignment = V.Bottom;
         bottom.HorizontalAlignment = H.Center;
         bottom.Margin = new(8, 0, 8, 12);
@@ -65,7 +66,7 @@ sealed class BoardPane : Grid
         {
             if (Board.Mode is Tool.Pen or Tool.Line)
                 hint.IsVisible = false;
-            popup.IsVisible = false;
+            Dismiss(popup);
             CloseQuick(false);
             if (tableForm || slots || Board.Palette)
             {
@@ -76,16 +77,18 @@ sealed class BoardPane : Grid
         SizeChanged += (_, _) => { PositionEditor(); Refresh(); };
         Refresh(true);
     }
+    public void HeaderProgress(double amount)
+    {
+        SetHeader(header, RowDefinitions[0], 52, amount);
+    }
     public void FocusMode(bool enabled)
     {
         focusMode = enabled;
-        header.IsVisible = !enabled;
-        RowDefinitions[0].Height = new GridLength(enabled ? 0 : 52);
-        popup.IsVisible = false;
+        Dismiss(popup);
         CloseQuick(false);
         Refresh();
     }
-    void BottomRow(Control child) => bottom.Children.Add(FitRow(PanelBox(child)));
+
     string? barKey;
     int layout = -1;
     void BuildHeader(int size)
@@ -98,11 +101,10 @@ sealed class BoardPane : Grid
             oldTitle.Children.Remove(filename);
         var save = Btn("save", T("Lưu và xuất", "Save and export"), () =>
         {
-            if (popup.IsVisible)
-            { popup.IsVisible = false; return; }
+            if (Opened(popup))
+            { Dismiss(popup); return; }
             popup.Child = Col(Btn("file", "Ctrl + S", () => Save(false), false, T("Lưu bảng vẽ", "Save board")),
                 Btn("image", "Ctrl + Shift + S", () => Save(true), false, T("Xuất PNG trong suốt", "Export transparent PNG")));
-            popup.IsVisible = true;
             Reveal(popup);
         }, true, narrow ? null : T("Lưu", "Save"));
         if (save.Content is StackPanel row)
@@ -262,7 +264,18 @@ sealed class BoardPane : Grid
             return;
         barKey = key;
         DockTools(size >= 4);
-        bottom.Children.Clear();
+        int rows = 0;
+        void BottomRow(Control child)
+        {
+            var row = FitRow(PanelBox(child));
+            if (rows == bottom.Children.Count)
+            {
+                bottom.Children.Add(row);
+                if (Opened(bottom)) Reveal(row, 6);
+            }
+            else bottom.Children[rows] = row;
+            rows++;
+        }
         var controls = Stack(false, 6);
         if (b.Mode == Tool.Select && b.Editing == null)
             controls.Children.Add(Btn("layers", T("Chọn nhiều", "Multi-select") + "   Ctrl + +",
@@ -378,7 +391,7 @@ sealed class BoardPane : Grid
                     math.Padding = new(0);
                     math.Content = MathSymbols.Symbol("∑", Primary);
                     context.Children.Add(math);
-                    if (symbols.IsVisible)
+                    if (Opened(symbols))
                         ShowSymbols(symbolGroup);
                 }
                 context.Children.Add(editor != null ? Btn("check", T("Lưu chữ", "Apply text") + "   Ctrl + Enter", Finish, true) :
@@ -402,15 +415,21 @@ sealed class BoardPane : Grid
                 context.Children.Add(Btn("close", T("Hủy", "Cancel"), () => EndEdit(false)));
             BottomRow(context);
         }
-        if (bottom.Children.Count > 0)
-            Reveal(bottom, 6);
+        if (rows == 0)
+            Dismiss(bottom, bottom.Children.Clear);
+        else
+        {
+            foreach (var obsolete in bottom.Children.Skip(rows).ToArray())
+                Dismiss(obsolete, () => bottom.Children.Remove(obsolete));
+            if (!Opened(bottom)) Reveal(bottom, 6);
+        }
     }
     async void CreateTable()
     {
         if (tableForm || Board.Held)
             return;
         Finish();
-        popup.IsVisible = false;
+        Dismiss(popup);
         tableForm = true;
         Refresh();
         var dialog = new Window
@@ -484,7 +503,7 @@ sealed class BoardPane : Grid
     {
         Finish();
         tableForm = saving = slots = Board.Palette = false;
-        popup.IsVisible = false;
+        Dismiss(popup);
         Board.Choose(tool);
         Board.Focus();
     }
@@ -493,7 +512,7 @@ sealed class BoardPane : Grid
     {
         if (editor != null)
             return;
-        if (!quick.IsVisible)
+        if (!Opened(quick))
         {
             nextTool = Math.Min((int)Board.Mode, 3);
             var menu = new ToolStrip(true, false);
@@ -501,7 +520,6 @@ sealed class BoardPane : Grid
             quick.Child = menu;
             quick.Margin = new(Math.Clamp(p.X + 12, 2, Math.Max(2, Board.Bounds.Width - 50)),
                 Math.Clamp(p.Y - 16, 2, Math.Max(2, Board.Bounds.Height - 206)), 0, 0);
-            quick.IsVisible = true;
             Reveal(quick, 5);
         }
         int index = Array.IndexOf(QuickTools, nextTool);
@@ -514,7 +532,7 @@ sealed class BoardPane : Grid
         if (nextTool < 0)
             return;
         int choice = nextTool;
-        quick.IsVisible = false;
+        Dismiss(quick);
         nextTool = -1;
         if (apply && choice == 6)
             CreateTable();
@@ -555,18 +573,16 @@ sealed class BoardPane : Grid
     }
     void ToggleSymbols()
     {
-        if (symbols.IsVisible)
+        if (Opened(symbols))
             HideSymbols();
         else
         {
             ShowSymbols(symbolGroup);
-            Reveal(symbols, 6);
         }
     }
     void HideSymbols()
     {
-        symbols.IsVisible = false;
-        symbols.Child = null;
+        Dismiss(symbols, () => symbols.Child = null);
         editor?.Focus();
     }
     void ShowSymbols(MathSymbols.Group group)
@@ -575,13 +591,13 @@ sealed class BoardPane : Grid
             return;
         symbolGroup = group;
         symbols.Child = MathSymbols.Picker(group, ShowSymbols, InsertSymbol, HideSymbols);
-        symbols.IsVisible = true;
+        if (!Opened(symbols)) Reveal(symbols, 6);
         PositionSymbols();
         editor.Focus();
     }
     void PositionSymbols()
     {
-        if (!symbols.IsVisible || Board.Editing is not { } item)
+        if (!Opened(symbols) || Board.Editing is not { } item)
             return;
         var note = Board.View.Screen(item.Bounds);
         double toolbar = bottom.Bounds.Height + 22;
@@ -658,7 +674,7 @@ sealed class BoardPane : Grid
             { ToggleSymbols(); e.Handled = true; }
             if (e.Key == Key.Escape)
             {
-                if (symbols.IsVisible) HideSymbols();
+                if (Opened(symbols)) HideSymbols();
                 else EndEdit(false);
                 e.Handled = true;
             }
@@ -773,7 +789,7 @@ sealed class BoardPane : Grid
     }
     async void Save(bool png)
     {
-        popup.IsVisible = false;
+        Dismiss(popup);
         if (busy || Board.Held)
             return;
         busy = true;
@@ -874,7 +890,7 @@ sealed class BoardPane : Grid
         if (up)
             return false;
         if (key == Key.Escape)
-        { tableForm = slots = saving = Board.Palette = false; Board.Cancel(); Board.Clear(); if (Board.MultiSelect) Board.ToggleMultiSelect(); Board.Refresh(); popup.IsVisible = false; CloseQuick(false); return true; }
+        { tableForm = slots = saving = Board.Palette = false; Board.Cancel(); Board.Clear(); if (Board.MultiSelect) Board.ToggleMultiSelect(); Board.Refresh(); Dismiss(popup); CloseQuick(false); return true; }
         if (Board.Held)
             return false;
         if (key == Key.Enter && nextTool >= 0)

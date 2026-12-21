@@ -4,8 +4,58 @@ sealed class Graph : Surface
 {
     public GraphModel Model = new();
     public GraphMode Mode;
-    public string? Vertex, From;
-    public Edge? Edge;
+    public string? From;
+    readonly HashSet<string> vertices = [];
+    // Equal records can represent separate parallel edges.
+    readonly HashSet<Edge> edges = new(ReferenceEqualityComparer.Instance);
+    public int VertexCount => vertices.Count;
+    public int EdgeCount => edges.Count;
+    public int Count => VertexCount + EdgeCount;
+    public string? Vertex => Count == 1 ? vertices.FirstOrDefault() : null;
+    public Edge? Edge => Count == 1 ? edges.FirstOrDefault() : null;
+    public bool AllLocked => vertices.All(id => Model.Nodes[id].Locked);
+    public IEnumerable<string?> SelectedTones => vertices.Select(id => Model.Nodes[id].Tone).Concat(edges.Select(e => e.Tone));
+    public View SavedView => Destination;
+    readonly Tween treeMotion = new();
+    Dictionary<string, P>? starts;
+    double progress;
+    public P DisplayPosition(string id)
+    {
+        var goal = Model.Nodes[id].Position;
+        return starts != null && starts.TryGetValue(id, out var old) ? old + (goal - old) * progress : goal;
+    }
+    public bool ArrangeTree(string root, double reserved)
+    {
+        var before = Model.Nodes.Keys.ToDictionary(id => id, DisplayPosition);
+        if (!Model.Arrange(root)) return false;
+        // Save the final layout immediately. Only rendering and hit tests interpolate.
+        starts = before;
+        treeMotion.Start(this, 300, t =>
+        {
+            progress = t;
+            if (t == 1) starts = null;
+            InvalidateVisual();
+        });
+        AnimateView(TreeFit(reserved));
+        return true;
+    }
+    public View TreeFit(double reserved)
+    {
+        var fit = FitView();
+        if (reserved > 0 && Bounds.Width - reserved > 180)
+        {
+            double available = (Bounds.Width - reserved) / Scale;
+            double scale = Math.Min(fit.Scale, available / Model.Width);
+            fit = new View(380 - reserved / (2 * Scale) - Model.Width * scale / 2,
+                240 - Model.Height * scale / 2, scale);
+        }
+        return fit;
+    }
+    public void FinishLayout()
+    {
+        treeMotion.Cancel();
+        starts = null;
+    }
     public Action<bool> Updated = _ => { };
     double FitScale => Math.Min(760 / Model.Width, 480 / Model.Height);
     double Scale => Math.Max(.01, Math.Min(Bounds.Width / 760, Bounds.Height / 480));
@@ -15,7 +65,7 @@ sealed class Graph : Surface
     protected override P AnchorFor(P p) => (p - Center) / Scale + new P(380, 240);
     P start, origin;
     string? pin;
-    bool pan;
+    bool pan, dragged;
     protected override bool Panning => pan;
     bool queued;
     TimeSpan? previousFrame;
@@ -74,7 +124,22 @@ sealed class Graph : Surface
     }
     public View FitView() => new((760 - Model.Width * FitScale) / 2, (480 - Model.Height * FitScale) / 2, FitScale);
     public void Fit() => SetView(FitView());
-    public void Clear() { Vertex = null; From = null; Edge = null; }
+    void SelectOnly(string? vertex, Edge? edge)
+    {
+        vertices.Clear();
+        edges.Clear();
+        if (vertex != null) vertices.Add(vertex);
+        if (edge != null) edges.Add(edge);
+    }
+    public void Clear() { SelectOnly(null, null); From = null; }
+    public void SelectAll(bool nodes, bool links)
+    {
+        Clear();
+        if (nodes) vertices.UnionWith(Model.Nodes.Keys);
+        if (links) edges.UnionWith(Model.Edges);
+        Refresh();
+        Focus();
+    }
     public void Refresh(bool sync = false)
     {
         if (sync)
@@ -86,34 +151,32 @@ sealed class Graph : Surface
     public void Choose(GraphMode mode) { From = null; Mode = mode; Refresh(); Focus(); }
     public void Remove()
     {
-        if (Vertex is { } id)
-        {
-            Model.Nodes.Remove(id);
-            Model.Edges.RemoveAll(e => e.A == id || e.B == id);
-            if (id == Model.Root)
-                Model.Root = "";
-        }
-        else if (Edge != null)
-            Model.Edges.RemoveAll(e => ReferenceEquals(e, Edge));
+        if (Count == 0) return;
+        foreach (string id in vertices) Model.Nodes.Remove(id);
+        Model.Edges.RemoveAll(e => edges.Contains(e) || vertices.Contains(e.A) || vertices.Contains(e.B));
+        if (vertices.Contains(Model.Root)) Model.Root = "";
+        if (Model.Nodes.Count == 0) Model.Tree = false;
         Clear();
         Refresh(true);
     }
     public void Colorize(string? color)
     {
-        if (Vertex != null)
-            Model.Nodes[Vertex] = Model.Nodes[Vertex] with { Tone = color };
-        else if (Edge != null)
+        foreach (string id in vertices)
+            Model.Nodes[id] = Model.Nodes[id] with { Tone = color };
+        for (int i = 0; i < Model.Edges.Count; i++)
         {
-            int i = Model.Edges.FindIndex(e => ReferenceEquals(e, Edge));
-            if (i >= 0)
-                Model.Edges[i] = Edge = Edge with { Tone = color };
+            var e = Model.Edges[i];
+            if (edges.Remove(e))
+                edges.Add(Model.Edges[i] = e with { Tone = color });
         }
         Refresh();
     }
-    public void ToggleLock(string id)
+    public void LockSelected(bool locked)
     {
-        var node = Model.Nodes[id];
-        Model.Nodes[id] = node with { Locked = !node.Locked, Velocity = default };
+        if (VertexCount == 0) return;
+        foreach (string id in vertices)
+            Model.Nodes[id] = Model.Nodes[id] with { Locked = locked, Velocity = default };
+        if (!locked) Model.Tree = false;
         Wake();
         Refresh();
     }
@@ -123,11 +186,10 @@ sealed class Graph : Surface
             return;
         string id = Enumerable.Range(1, 101).Select(n => n.ToString()).First(x => !Model.Nodes.ContainsKey(x));
         Model.Nodes[id] = new Node(id, Model.Bound(at), Reduced || Model.Tree);
-        Vertex = id;
-        Edge = null;
+        SelectOnly(id, null);
         Refresh(true);
     }
-    LinkCurve Shape(Edge e) => LinkCurve.Of(Model.Nodes[e.A].Position, Model.Nodes[e.B].Position, e, Model.Directed);
+    LinkCurve Shape(Edge e) => LinkCurve.Of(DisplayPosition(e.A), DisplayPosition(e.B), e, Model.Directed);
     public void NextElement(bool reverse)
     {
         var labels = Model.Nodes.Keys.ToList();
@@ -136,16 +198,14 @@ sealed class Graph : Surface
             return;
         int index = Vertex != null ? labels.IndexOf(Vertex) : Edge != null ? labels.Count + Model.Edges.FindIndex(e => ReferenceEquals(e, Edge)) : -1;
         index = index < 0 ? (reverse ? n - 1 : 0) : (index + (reverse ? -1 : 1) + n) % n;
-        Vertex = index < labels.Count ? labels[index] : null;
-        Edge = index < labels.Count ? null : Model.Edges[index - labels.Count];
+        SelectOnly(index < labels.Count ? labels[index] : null, index < labels.Count ? null : Model.Edges[index - labels.Count]);
         Refresh();
     }
     public void ActivateSelection()
     {
         if (Mode == GraphMode.Delete)
         {
-            if (Vertex != null || Edge != null)
-                Remove();
+            Remove();
             return;
         }
         if (Mode == GraphMode.Edge && Vertex != null && Model.Edges.Count < 400)
@@ -154,9 +214,10 @@ sealed class Graph : Surface
                 From = Vertex;
             else
             {
-                Model.Edges.Add(Edge = new Edge(From, Vertex));
+                var edge = new Edge(From, Vertex);
+                Model.Edges.Add(edge);
+                SelectOnly(null, edge);
                 From = null;
-                Vertex = null;
                 Refresh(true);
                 return;
             }
@@ -169,14 +230,21 @@ sealed class Graph : Surface
     {
         start = at;
         var p = Actual.World(at);
-        Node? hit = middle ? null : Model.Nodes.Values.LastOrDefault(v => Len(v.Position - p) < 24);
+        Node? hit = middle ? null : Model.Nodes.Values.LastOrDefault(v => Len(DisplayPosition(v.Label) - p) < 24);
         Edge? edge = middle || hit != null ? null : Model.Edges.LastOrDefault(e => Shape(e).Hit(p, 15));
+        if (!middle && Ctrl(mods))
+        {
+            From = null;
+            if (hit != null && !vertices.Add(hit.Label)) vertices.Remove(hit.Label);
+            if (edge != null && !edges.Add(edge)) edges.Remove(edge);
+            Refresh();
+            return;
+        }
         if (!middle && Mode == GraphMode.Vertex && hit == null && edge == null)
         { Add(p); return; }
         if (!middle)
         {
-            Vertex = hit?.Label;
-            Edge = edge;
+            SelectOnly(hit?.Label, edge);
             if (Mode is GraphMode.Delete or GraphMode.Edge)
             { ActivateSelection(); return; }
         }
@@ -185,9 +253,10 @@ sealed class Graph : Surface
             if (hit != null)
             {
                 if (clicks == 2)
-                { ToggleLock(hit.Label); return; }
+                { LockSelected(!hit.Locked); return; }
+                dragged = false;
                 pin = hit.Label;
-                origin = hit.Position;
+                origin = DisplayPosition(hit.Label);
             }
             else if (edge == null)
             { pan = true; origin = new(View.X, View.Y); }
@@ -196,8 +265,11 @@ sealed class Graph : Surface
     }
     protected override void Move(P at, KeyModifiers mods)
     {
-        if (pin != null)
+        if (pin != null && Model.Nodes.ContainsKey(pin))
         {
+            if (at == start && !dragged) return;
+            dragged = true;
+            starts?.Remove(pin);
             Model.Nodes[pin] = Model.Nodes[pin] with { Position = Model.Bound(origin + (at - start) / Actual.Scale), Velocity = default };
             Wake();
             InvalidateVisual();
@@ -220,9 +292,8 @@ sealed class Graph : Surface
     {
         var size = Bounds.Size;
         var v = Actual;
-        var nodes = Model.Nodes.Values.ToArray();
-        var links = Model.Edges.Select(e => (curve: Shape(e), edge: e, active: ReferenceEquals(e, Edge))).ToArray();
-        string? chosen = Vertex, pending = From;
+        var nodes = Model.Nodes.Values.Select(n => (node: n, pos: DisplayPosition(n.Label), active: vertices.Contains(n.Label) || n.Label == From)).ToArray();
+        var links = Model.Edges.Select(e => (curve: Shape(e), edge: e, active: edges.Contains(e))).ToArray();
         bool directed = Model.Directed;
         return c =>
         {
@@ -278,10 +349,9 @@ sealed class Graph : Surface
                     c.DrawText(edge.Weight, center.X, center.Y + 4.5f, text);
                 }
             }
-            foreach (var node in nodes)
+            foreach (var (node, pos, selected) in nodes)
             {
-                var p = node.Position.Sk();
-                bool selected = node.Label == chosen || node.Label == pending;
+                var p = pos.Sk();
                 var tone = node.Tone != null ? Tones.Get(node.Tone) : active;
                 pen.Color = tone;
                 pen.StrokeWidth = selected ? 2.5f : 1.7f;

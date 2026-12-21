@@ -284,7 +284,6 @@ sealed class Board : Surface
             rests[item.Id] = rest;
     }
     bool OtherPart(Item hit) => rests.ContainsKey(hit.Id) && !Ink.Hit(Selected[hit.Id], start, 5 / View.Scale);
-    protected override bool SmoothPan => true;
     protected override bool Panning => drag == Drag.Pan;
     protected override void Start(P at, bool middle, KeyModifiers mods, int clicks)
     {

@@ -39,8 +39,16 @@ Bảng mới dùng đuôi `.onlynho-board`. OnlyNho vẫn đọc `.mambo-board` 
 | Tab trong ô chữ | Đổi lệnh thành ký hiệu hoặc chèn bốn dấu cách |
 | Ctrl + Enter, Esc khi nhập chữ | Lưu chữ hoặc hủy |
 | Tab hoặc Shift + Tab khi vùng đồ thị có tiêu điểm | Chọn đỉnh hoặc cạnh tiếp theo, trước đó |
-| L hoặc nhấp đúp một đỉnh | Khóa, mở khóa |
+| Ctrl + nhấp trái trong đồ thị | Thêm hoặc bỏ một đỉnh, cạnh khỏi vùng chọn |
+| Ctrl + A trong đồ thị | Chọn toàn bộ đỉnh và cạnh |
+| Ctrl + Shift + A trong đồ thị | Chọn mọi đỉnh |
+| Ctrl + Alt + A trong đồ thị | Chọn mọi cạnh |
+| L | Khóa các đỉnh đang chọn, hoặc mở khóa nếu tất cả đã khóa |
+| Nhấp đúp một đỉnh | Đảo trạng thái khóa của đỉnh đó |
+| Delete trong đồ thị | Xóa các đỉnh, cạnh đang chọn và các cạnh nối với đỉnh bị xóa |
 | Delete hoặc Backspace | Xóa vùng chọn ở công cụ đang dùng |
+
+Trong đồ thị, dùng bảng màu để tô toàn bộ phần đang chọn. Hai nút khóa và mở khóa áp dụng cho các đỉnh được chọn. Khi không chọn đỉnh nào, cả hai nút áp dụng cho mọi đỉnh. **Xếp dạng cây** giữ danh sách cạnh mở để bạn thử các gốc khác nhau. Nhấn Esc để đóng bảng và bỏ chọn.
 
 ## Dựng lại và kiểm thử
 

@@ -10,12 +10,16 @@ sealed class GraphPane : Grid
         data = PanelBox(new Grid(), H.Right, V.Center, 16);
     readonly TextBlock zoomValue = Strong("100%", 12), summary = Label(""), instruction = Label("");
     bool focusMode;
+    public void HeaderProgress(double amount)
+    {
+        SetHeader(header, RowDefinitions[0], 52, amount);
+        tools.IsVisible = amount > 0;
+        tools.Opacity = amount;
+        tools.IsHitTestVisible = amount == 1;
+    }
     public void FocusMode(bool enabled)
     {
         focusMode = enabled;
-        header.IsVisible = !enabled;
-        RowDefinitions[0].Height = new GridLength(enabled ? 0 : 52);
-        tools.IsVisible = !enabled;
         Refresh();
     }
     readonly TextBox input = new()
@@ -37,6 +41,15 @@ sealed class GraphPane : Grid
     readonly TextBlock message = Label("", 12, "#ff909c"), hint = Label("", 13), title = Strong("", 16),
         help = Label("", 11), rootLabel = Label(""), rootHint = Label("", 11);
     readonly Button tree, close, free;
+    readonly Tween treeFeedback = new();
+    double Reserved => data.Bounds.Width + 22;
+    void CloseData()
+    {
+        if (!Opened(data)) return;
+        if (Graph.Model.Tree && Graph.SavedView == Graph.TreeFit(Reserved))
+            Graph.AnimateView(Graph.FitView());
+        Dismiss(data);
+    }
     bool sync, showPalette;
     public Action Dirty = () => { };
     public GraphPane()
@@ -70,9 +83,10 @@ sealed class GraphPane : Grid
             var g = Graph.Model;
             if (g.Parse(input.Text ?? ""))
             {
+                Graph.FinishLayout();
                 Graph.Clear();
                 if (g.Tree)
-                { g.Arrange(g.Nodes.ContainsKey(g.Root) ? g.Root : ""); Graph.Fit(); }
+                { g.Arrange(g.Nodes.ContainsKey(g.Root) ? g.Root : ""); Graph.SetView(Graph.TreeFit(Reserved)); }
                 Graph.Wake();
                 Graph.InvalidateVisual();
             }
@@ -126,15 +140,17 @@ sealed class GraphPane : Grid
     }
     void ToggleData()
     {
-        data.IsVisible = !data.IsVisible;
-        if (data.IsVisible)
+        if (!Opened(data))
         {
             showPalette = false;
             Reveal(data);
             input.Focus();
         }
         else
+        {
+            CloseData();
             Graph.Focus();
+        }
         Refresh();
         Dirty();
     }
@@ -142,19 +158,21 @@ sealed class GraphPane : Grid
     {
         if (Graph.Model.Error != "")
             return;
-        if (!Graph.Model.Arrange(root.Text?.Trim() ?? ""))
+        if (!Graph.ArrangeTree(root.Text?.Trim() ?? "", Reserved))
         {
             message.Text = T("Đỉnh gốc không có trong đồ thị.", "Root not in graph.");
             message.IsVisible = true;
             return;
         }
+        if (tree.Content is Control label)
+        {
+            var pulse = new ScaleTransform(1, 1);
+            label.RenderTransform = pulse;
+            treeFeedback.Start(label, 270, t => pulse.ScaleX = pulse.ScaleY = 1 + .07 * Math.Sin(Math.PI * t));
+        }
         root.Text = Graph.Model.Root;
-        Graph.Fit();
         Graph.Clear();
         Graph.Choose(GraphMode.Move);
-        data.IsVisible = false;
-        Refresh();
-        Dirty();
     }
     void Lock(bool locked)
     {
@@ -162,6 +180,11 @@ sealed class GraphPane : Grid
         Graph.Wake();
         Graph.Refresh();
         Graph.Focus();
+    }
+    void LockAction(bool locked)
+    {
+        if (Graph.VertexCount == 0) Lock(locked);
+        else { Graph.LockSelected(locked); Graph.Focus(); }
     }
     string? barKey;
     void Refresh()
@@ -172,12 +195,15 @@ sealed class GraphPane : Grid
         hint.Text = T("Chọn Thêm đỉnh hoặc nhập danh sách cạnh.", "Add a vertex or enter an edge list.");
         hint.IsVisible = !focusMode && g.Nodes.Count == 0 && Graph.Mode != GraphMode.Vertex;
         tree.IsEnabled = g.Error == "" && g.Nodes.Count > 0;
-        string? tone = Graph.Vertex is { } name ? g.Nodes.GetValueOrDefault(name)?.Tone : Graph.Edge?.Tone;
-        bool selected = Graph.Vertex != null || Graph.Edge != null;
+        bool selected = Graph.Count > 0, hasNodes = Graph.VertexCount > 0;
+        var tones = Graph.SelectedTones.Distinct().Take(2).ToArray();
+        bool mixed = tones.Length > 1;
+        string? tone = mixed ? null : tones.FirstOrDefault();
+        string counts = English ? $"{Graph.VertexCount} nodes · {Graph.EdgeCount} edges" : $"{Graph.VertexCount} đỉnh · {Graph.EdgeCount} cạnh";
         int size = Bounds.Width switch { < 380 => 0, < 560 => 1, < 920 => 2, _ => 3 };
         summary.Text = English ? $"{g.Nodes.Count} nodes   ·   {g.Edges.Count} edges" : $"{g.Nodes.Count} đỉnh   ·   {g.Edges.Count} cạnh";
         string[] modes = [T("Di chuyển", "Move"), T("Thêm đỉnh", "Add vertex"), T("Nối cạnh", "Connect"), T("Xóa", "Delete")];
-        instruction.Text = Graph.Mode switch
+        instruction.Text = Graph.Count > 1 ? T("Đã chọn ", "Selected ") + counts : Graph.Mode switch
         {
             GraphMode.Vertex => T("Nhấp vào vùng trống để thêm đỉnh", "Click empty space to add a vertex"),
             GraphMode.Edge when Graph.From != null => T("Chọn đỉnh đích", "Pick an end vertex"),
@@ -185,9 +211,9 @@ sealed class GraphPane : Grid
             GraphMode.Delete => T("Chọn đỉnh hoặc cạnh cần xóa", "Pick a vertex or an edge to delete"),
             _ when Graph.Vertex != null => T("Nhấn L để khóa hoặc mở khóa đỉnh", "Press L to toggle vertex lock"),
             _ when Graph.Edge != null => T("Nhấn Delete để xóa cạnh", "Press Delete to remove edge"),
-            _ => T("Kéo để di chuyển  ·  Nhấp đúp để khóa đỉnh", "Drag to move  ·  Double-click to lock a vertex")
+            _ => T("Kéo để di chuyển  ·  Ctrl + nhấp để chọn nhiều", "Drag to move  ·  Ctrl + click to multi-select")
         };
-        var key = $"{English}/{size}/{Graph.Mode}/{selected}/{tone}/{showPalette}/{data.IsVisible}/{Graph.Vertex}/{Graph.Edge?.Key}/{g.Directed}/{focusMode}";
+        var key = $"{English}/{size}/{Graph.Mode}/{counts}/{tone}/{mixed}/{showPalette}/{Opened(data)}/{Graph.Vertex}/{Graph.Edge?.Key}/{g.Directed}/{focusMode}";
         if (barKey == key)
             return;
         barKey = key;
@@ -202,8 +228,8 @@ sealed class GraphPane : Grid
             info.Children.Add(summary);
         }
         var actions = Stack(false, 2,
-            Btn("lock", T("Khóa tất cả", "Lock all"), () => Lock(true)),
-            Btn("unlock", T("Mở khóa tất cả", "Unlock all"), () => Lock(false)), Rule(),
+            Btn("lock", hasNodes ? T("Khóa đỉnh đã chọn", "Lock selected vertices") : T("Khóa tất cả", "Lock all"), () => LockAction(true)),
+            Btn("unlock", hasNodes ? T("Mở khóa đỉnh đã chọn", "Unlock selected vertices") : T("Mở khóa tất cả", "Unlock all"), () => LockAction(false)), Rule(),
             Btn("list", title.Text!, ToggleData, true, size == 0 ? null : size == 1 ? T("Cạnh", "Edges") : title.Text, Gold));
         var caption = FitRow(info);
         caption.HorizontalAlignment = H.Left;
@@ -220,7 +246,8 @@ sealed class GraphPane : Grid
         var color = Btn("palette", T("Màu của phần tử", "Element color"), () =>
         {
             showPalette = !showPalette;
-            data.IsVisible = false;
+            CloseData();
+            Graph.Focus();
             Refresh();
             Dirty();
         }, showPalette && selected, null, Gold);
@@ -244,31 +271,37 @@ sealed class GraphPane : Grid
         var left = FitRow(tip);
         left.HorizontalAlignment = H.Left;
         footer.Child = Ends(left, zoom);
-        palette.IsVisible = showPalette && selected;
-        if (palette.IsVisible)
+        if (showPalette && selected)
         {
-            var text = Graph.Vertex ?? (Graph.Edge!.A + (g.Directed ? " → " : " — ") + Graph.Edge.B);
+            var text = Graph.Count > 1 ? counts : Graph.Vertex ?? (Graph.Edge!.A + (g.Directed ? " → " : " — ") + Graph.Edge.B);
             palette.Child = FitRow(Row(Strong(text, 12, Gold),
-                Swatch(null, tone == null, () => Graph.Colorize(null)), Palette(tone, Graph.Colorize, async () =>
+                Swatch(null, !mixed && tone == null, () => Graph.Colorize(null)), Palette(tone, Graph.Colorize, async () =>
                 {
                     if (await Pick((Window)TopLevel.GetTopLevel(this)!, tone) is { } value)
                         Graph.Colorize(value);
                 })));
-            Reveal(palette, 6);
+            if (!Opened(palette)) Reveal(palette, 6);
         }
+        else Dismiss(palette);
     }
-    public bool KeyEvent(Key key, bool reverse = false)
+    public bool KeyEvent(Key key, KeyModifiers mods = 0)
     {
         if (Graph.Held)
         { if (key == Key.Escape) Graph.Cancel(); return true; }
-        if (key == Key.Escape)
-        { Graph.Clear(); showPalette = data.IsVisible = false; Graph.Refresh(); Graph.Focus(); }
+        if (Ctrl(mods))
+        {
+            if (key != Key.A) return false;
+            if (Shift(mods) && mods.HasFlag(KeyModifiers.Alt)) return false;
+            Graph.SelectAll(nodes: !mods.HasFlag(KeyModifiers.Alt), links: !Shift(mods));
+        }
+        else if (key == Key.Escape)
+        { Graph.Clear(); showPalette = false; CloseData(); Graph.Refresh(); Graph.Focus(); }
         else if (key == Key.Tab && Graph.IsFocused)
-            Graph.NextElement(reverse);
+            Graph.NextElement(Shift(mods));
         else if (key is Key.Delete or Key.Back)
             Graph.Remove();
-        else if (key == Key.L && Graph.Vertex is { } id)
-            Graph.ToggleLock(id);
+        else if (key == Key.L && Graph.VertexCount > 0)
+            Graph.LockSelected(!Graph.AllLocked);
         else if (key is Key.Enter or Key.Space && Graph.Mode == GraphMode.Vertex)
             Graph.Add(Graph.Actual.World(Graph.Center));
         else if (key is Key.Space or Key.Enter)
@@ -280,7 +313,7 @@ sealed class GraphPane : Grid
     public GraphState State()
     {
         var g = Graph.Model;
-        return new(g.Nodes.Values.ToArray(), g.Edges.ToArray(), g.Directed, g.Draft, g.Root, g.Tree, Graph.View, g.Width, g.Height, Graph.Mode, data.IsVisible);
+        return new(g.Nodes.Values.ToArray(), g.Edges.ToArray(), g.Directed, g.Draft, g.Root, g.Tree, Graph.SavedView, g.Width, g.Height, Graph.Mode, Opened(data));
     }
     public void Restore(GraphState state)
     {
@@ -303,10 +336,13 @@ sealed class GraphPane : Grid
         if (state.Draft != null)
             g.Parse(state.Draft);
         g.Group();
+        Graph.Clear();
+        Graph.FinishLayout();
+        showPalette = false;
         Graph.Model = g;
         Graph.Mode = state.Mode;
-        Graph.View = state.View.Valid ? state.View : View.Default;
-        data.IsVisible = state.ShowData;
+        Graph.SetView(state.View.Valid ? state.View : View.Default);
+        if (state.ShowData) Reveal(data); else Dismiss(data);
         Sync();
         Refresh();
         Graph.Wake();

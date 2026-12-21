@@ -26,6 +26,11 @@ void Pump()
     AvaloniaHeadlessPlatform.ForceRenderTimerTick();
     Dispatcher.UIThread.RunJobs();
 }
+void Until(Func<bool> done)
+{
+    var clock = Stopwatch.StartNew();
+    while (!done() && clock.ElapsedMilliseconds < 1500) { Thread.Sleep(8); Pump(); }
+}
 void Shot(string name)
 {
     Pump();
@@ -895,7 +900,16 @@ using (var path = Ink.Sweep(sampleCut))
 }
 var originalState = w.WindowState;
 var originBeforeFocus = BoardPoint(default);
+var headerHeights = new HashSet<double>();
+w.Pad.RowDefinitions[0].PropertyChanged += (_, args) =>
+{
+    var height = w.Pad.RowDefinitions[0].Height.Value;
+    if (height is > 0 and < 52) headerHeights.Add(height);
+};
 KeyTap(Key.F11);
+Until(() => BoardPoint(default) == default);
+Check(headerHeights.Count > 2, "F11 animates the toolbar out");
+headerHeights.Clear();
 Check(w.WindowState == WindowState.FullScreen && BoardPoint(default) == default && b.Bounds.Height > 0, "F11 expands the board to the screen origin");
 Check(Find("Vừa khung") != null, "Zoom controls stay accessible");
 Shot("fullscreen");
@@ -907,6 +921,8 @@ using (var im = SKBitmap.Decode(Path.Combine(output, "crossing-erased.png")))
     Check(!Enumerable.Range(129, 500).Any(y => im.GetPixel((int)BoardPoint(new(700, 0)).X, (int)BoardPoint(new(700, y)).Y).Blue > 96), "Eraser leaves clean gap");
 }
 KeyTap(Key.F11);
+Until(() => BoardPoint(default) == originBeforeFocus);
+Check(headerHeights.Count > 2, "F11 animates the toolbar back in");
 Check(w.WindowState == originalState && BoardPoint(default) == originBeforeFocus, "Restore original window and header positions");
 KeyTap(Key.Z, RawInputModifiers.Control);
 Check(b.Items[0].Cuts == null, "Undo eraser");
@@ -971,6 +987,118 @@ Pump();
 
 w.Select(1);
 Pump();
+{
+    var initialGraph = w.Network.State();
+    var sample = new GraphState(
+        [new("a", new(154, 156), true), new("b", new(434, 156), true),
+         new("c", new(434, 356), true), new("d", new(154, 356), true)],
+        [new("a","b"), new("a","b"), new("b","c"), new("c","d"), new("d","d")],
+        false, null, "", false, View.Default, 760, 480, GraphMode.Move, false);
+    w.Network.Restore(sample);
+    graph.Focus();
+    Pump();
+    var model = graph.Model;
+    void TogglePoint(P world)
+    {
+        var screen = GraphPoint(graph.Actual.Screen(world));
+        Mouse(screen, screen, RawInputModifiers.Control);
+    }
+    void ToggleNode(string id) => TogglePoint(model.Nodes[id].Position);
+    void ToggleEdge(int i)
+    {
+        var e = model.Edges[i];
+        TogglePoint(LinkCurve.Of(model.Nodes[e.A].Position, model.Nodes[e.B].Position, e, false).Label);
+    }
+    ToggleNode("a");
+    ToggleNode("b");
+    ToggleEdge(0);
+    ToggleEdge(1);
+    ToggleEdge(0);
+    ToggleEdge(4);
+    Check(graph.VertexCount == 2 && graph.EdgeCount == 2, "Ctrl click toggles nodes, parallel edges and self-loops independently");
+    ClickControl(Find("Màu của phần tử"));
+    ClickControl(Find("sky"));
+    ClickControl(Find("rose"));
+    Check(model.Edges.Select(e => e.Tone).SequenceEqual(new string?[] { null, "rose", null, null, "rose" }) &&
+        model.Nodes.Values.Where(n => n.Tone == "rose").Select(n => n.Label).SequenceEqual(["a","b"]), "Repeated mixed recoloring preserves exact edge identity");
+    Shot("graph-selection");
+    ClickControl(Find("Mở khóa đỉnh đã chọn"));
+    Check(!model.Nodes["a"].Locked && !model.Nodes["b"].Locked && model.Nodes["c"].Locked && model.Nodes["d"].Locked, "Unlock only selected vertices");
+    ClickControl(Find("Khóa đỉnh đã chọn"));
+    Check(model.Nodes.Values.All(n => n.Locked), "Lock selected vertices");
+    KeyTap(Key.Delete);
+    Check(model.Nodes.Count == 2 && model.Edges.Single().Key == "c\nd\n" && graph.Count == 0, "Delete mixed selection and incident edges only");
+    w.Network.Restore(sample);
+    model = graph.Model;
+    KeyTap(Key.A, RawInputModifiers.Control | RawInputModifiers.Shift);
+    Check(graph.VertexCount == 4 && graph.EdgeCount == 0, "Ctrl Shift A selects vertices only");
+    KeyTap(Key.A, RawInputModifiers.Control | RawInputModifiers.Alt);
+    Check(graph.VertexCount == 0 && graph.EdgeCount == 5, "Ctrl Alt A selects edges only");
+    KeyTap(Key.A, RawInputModifiers.Control);
+    Check(graph.Count == 9, "Ctrl A selects the whole graph");
+    graph.Colorize("sky");
+    Check(model.Nodes.Values.All(x => x.Tone == "sky") && model.Edges.All(x => x.Tone == "sky"), "Apply one color to all graph elements");
+    KeyTap(Key.Escape);
+    ClickControl(Find("Danh sách cạnh"));
+    var list = w.Network.GetVisualDescendants().OfType<TextBox>().Single(t => t.AcceptsReturn);
+    list.Focus();
+    KeyTap(Key.A, RawInputModifiers.Control);
+    Check(graph.Count == 0 && list.SelectedText.Length > 0, "Ctrl A stays in the edge list editor");
+    var original = model.Nodes["a"].Position;
+    var samples = new List<P>();
+    bool tracking = true;
+    void SampleTree(TimeSpan now)
+    {
+        if (!tracking) return;
+        samples.Add(graph.DisplayPosition("a"));
+        w.RequestAnimationFrame(SampleTree);
+    }
+    w.RequestAnimationFrame(SampleTree);
+    ClickControl(Find("Xếp dạng cây"));
+    var goal = model.Nodes["a"].Position;
+    Until(() => graph.DisplayPosition("a") == goal && graph.SavedView == graph.View);
+    tracking = false;
+    Check(list.IsEffectivelyVisible && w.Network.State().ShowData && model.Tree, "Tree button keeps edge list open");
+    Check(samples.Where(x => x != original && x != goal).Distinct().Count() >= 3 && graph.DisplayPosition("a") == goal, "Tree layout interpolates between node positions");
+    Check(model.Nodes.Values.All(n => GraphPoint(graph.Actual.Screen(n.Position)).X < list.TranslatePoint(default, w)!.Value.X), "Tree avoids the open panel");
+    Shot("graph-tree-open");
+    var panel = list.GetVisualAncestors().OfType<Border>().First(border => border.Parent == w.Network);
+    bool fading = false;
+    panel.PropertyChanged += (_, args) => { if (args.Property == Visual.OpacityProperty && panel.Opacity is > 0 and < 1 && !panel.IsHitTestVisible) fading = true; };
+    KeyTap(Key.Escape);
+    Until(() => !list.IsEffectivelyVisible);
+    Check(fading && !w.Network.State().ShowData && !list.IsEffectivelyVisible, "Closing edge list fades and stops taking clicks");
+    Until(() => graph.View == graph.FitView());
+    Check(graph.View == graph.FitView(), "Closing the tree panel centers an untouched layout");
+    graph.Fit();
+    var startPan = GraphPoint(graph.Center);
+    var endPan = startPan + new P(110, 34);
+    var offsets = new List<double>();
+    bool following = true;
+    void SampleGraphPan(TimeSpan now)
+    {
+        if (!following) return;
+        offsets.Add(graph.View.X);
+        w.RequestAnimationFrame(SampleGraphPan);
+    }
+    w.MouseDown(startPan, MouseButton.Middle);
+    w.RequestAnimationFrame(SampleGraphPan);
+    w.MouseUp(endPan, MouseButton.Middle);
+    var expected = graph.SavedView;
+    Until(() => graph.View == expected);
+    following = false;
+    Check(offsets.Where(x => x > 0 && x < expected.X).Distinct().Count() >= 3 &&
+        Len(graph.Actual.Screen(new P(380,240)) - graph.Center - new P(110,34)) < .001, "Graph glides to middle-button release without snapping");
+    graph.Fit();
+    var emptyArea = GraphPoint(graph.Actual.Screen(new P(80, 230)));
+    var beforeDrag = graph.Actual.Screen(new P(0, 0));
+    Mouse(emptyArea, emptyArea + new P(80, 10));
+    Until(() => graph.View == graph.SavedView);
+    Check(Len(graph.Actual.Screen(new P(0, 0)) - beforeDrag - new P(80, 10)) < .001, "Left drag pans graph to its exact destination");
+    w.Network.Restore(initialGraph);
+    graph.Focus();
+    Pump();
+}
 var g = graph.Model;
 Check(g.Nodes.Count == 7 && g.Edges.Count == 10, "Graph example");
 graph.Choose(GraphMode.Edge);

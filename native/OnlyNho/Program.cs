@@ -106,7 +106,7 @@ sealed class Studio : Window
         toast.IsHitTestVisible = false;
         foreach (var c in new[] { menu, toast })
         { c.IsVisible = false; Grid.SetRow(c, 1); root.Children.Add(c); }
-        noticeTimer.Tick += (_, _) => { noticeTimer.Stop(); toast.IsVisible = false; };
+        noticeTimer.Tick += (_, _) => { noticeTimer.Stop(); Dismiss(toast); };
         Pad.Notice = Notice;
         Pad.Dirty = Network.Dirty = Dirty;
         saveTimer.Tick += async (_, _) => { saveTimer.Stop(); await Save(); };
@@ -168,7 +168,7 @@ sealed class Studio : Window
             if (e.Source is not Visual v)
                 return;
             if (!menu.IsVisualAncestorOf(v) && menu != v)
-                menu.IsVisible = false;
+                Dismiss(menu);
             if (Pad.IsVisualAncestorOf(v))
                 graphFocus = false;
             if (Network.IsVisualAncestorOf(v))
@@ -176,7 +176,7 @@ sealed class Studio : Window
         }, RoutingStrategies.Tunnel, true);
         AddHandler(KeyDownEvent, (_, e) => Keys(e, false), RoutingStrategies.Tunnel);
         AddHandler(KeyUpEvent, (_, e) => Keys(e, true), RoutingStrategies.Tunnel);
-        Deactivated += (_, _) => { focusKeyDown = false; Pad.CloseQuick(false); menu.IsVisible = false; };
+        Deactivated += (_, _) => { focusKeyDown = false; Pad.CloseQuick(false); Dismiss(menu); };
         Closing += async (_, e) =>
         {
             if (storage == null || closed)
@@ -220,8 +220,8 @@ sealed class Studio : Window
             e.Handled = true;
             return;
         }
-        if (!up && e.Key == Key.Escape && menu.IsVisible)
-        { menu.IsVisible = false; e.Handled = true; return; }
+        if (!up && e.Key == Key.Escape && UI.Opened(menu))
+        { Dismiss(menu); e.Handled = true; return; }
         if (e.Source is Visual v && (v is TextBox or ComboBox || v.FindAncestorOfType<TextBox>() != null || v.FindAncestorOfType<ComboBox>() != null))
         {
             if (!up && e.Key == Key.Escape)
@@ -235,8 +235,8 @@ sealed class Studio : Window
         }
         if (tab == 1 || (tab == 2 && graphFocus && !Pad.Board.Held))
         {
-            if (!up && !Ctrl(e.KeyModifiers))
-                e.Handled = Network.KeyEvent(e.Key, Shift(e.KeyModifiers));
+            if (!up)
+                e.Handled = Network.KeyEvent(e.Key, e.KeyModifiers);
         }
         else
             e.Handled = Pad.KeyEvent(e.Key, e.KeyModifiers, up);
@@ -248,6 +248,8 @@ sealed class Studio : Window
     Control? saveStatus;
     bool focusMode, focusKeyDown;
     WindowState previousState;
+    readonly Tween focusTransition = new();
+    double chrome = 1;
 
     void SetFocusMode(bool enabled)
     {
@@ -256,18 +258,24 @@ sealed class Studio : Window
         if (enabled)
             previousState = WindowState;
         focusMode = enabled;
-        menu.IsVisible = false;
-        header.IsVisible = !enabled;
-        root.RowDefinitions[0].Height = new GridLength(enabled ? 0 : 66);
-        body.Margin = enabled ? default : new Thickness(12, 0, 12, 12);
-        foreach (var frame in new[] { padFrame, networkFrame })
-        {
-            frame.CornerRadius = new CornerRadius(enabled ? 0 : 15);
-            frame.BorderThickness = new Thickness(enabled ? 0 : 1);
-        }
+        Dismiss(menu);
         Pad.FocusMode(enabled);
         Network.FocusMode(enabled);
         WindowState = enabled ? WindowState.FullScreen : previousState;
+        double from = chrome, goal = enabled ? 0 : 1;
+        focusTransition.Start(root, 230, t =>
+        {
+            chrome = from + (goal - from) * t;
+            SetHeader(header, root.RowDefinitions[0], 66, chrome);
+            body.Margin = new Thickness(12 * chrome, 0, 12 * chrome, 12 * chrome);
+            foreach (var frame in new[] { padFrame, networkFrame })
+            {
+                frame.CornerRadius = new CornerRadius(15 * chrome);
+                frame.BorderThickness = new Thickness(chrome);
+            }
+            Pad.HeaderProgress(chrome);
+            Network.HeaderProgress(chrome);
+        });
     }
     void AdaptHeader()
     {
@@ -360,7 +368,7 @@ sealed class Studio : Window
         Network.Graph.Cancel();
         Pad.Finish();
         Pad.CloseQuick(false);
-        menu.IsVisible = false;
+        Dismiss(menu);
         tab = next;
         graphFocus = tab == 1;
         padFrame.IsVisible = tab != 1;
@@ -384,8 +392,8 @@ sealed class Studio : Window
     void Notice(string message)
     {
         toast.Child = Label(message, 13, TextColor);
-        toast.IsVisible = true;
         Reveal(toast, 6);
+        toast.IsHitTestVisible = false;
         noticeTimer.Stop();
         noticeTimer.Start();
     }
@@ -394,7 +402,7 @@ sealed class Studio : Window
         var content = Stack(true, 13);
         content.Width = 330;
         content.Children.Add(Ends(Strong(shortcuts ? T("Phím tắt", "Shortcuts") : T("Cài đặt", "Settings"), 18),
-            Btn("close", T("Đóng", "Close"), () => menu.IsVisible = false)));
+            Btn("close", T("Đóng", "Close"), () => Dismiss(menu))));
         if (shortcuts)
         {
             void Shortcut(string keys, string vi, string en)
@@ -414,7 +422,11 @@ sealed class Studio : Window
             Shortcut("Ctrl + M", "Ký hiệu toán học khi gõ chữ", "Math symbols while typing");
             Shortcut("Ctrl + Enter", "Lưu ô chữ", "Apply text");
             Shortcut("Tab / Shift + Tab", "Chọn đỉnh hoặc cạnh", "Traverse graph");
-            Shortcut("L", "Khóa hoặc mở khóa đỉnh", "Toggle vertex lock");
+            Shortcut("Ctrl + A", "Chọn toàn bộ đồ thị", "Select entire graph");
+            Shortcut("Ctrl + Shift + A", "Chọn mọi đỉnh", "Select all vertices");
+            Shortcut("Ctrl + Alt + A", "Chọn mọi cạnh", "Select all edges");
+            Shortcut("L", "Khóa hoặc mở khóa đỉnh đã chọn", "Toggle selected locks");
+            Shortcut("Del", "Xóa vùng chọn", "Delete selection");
             Shortcut("F11", "Bật hoặc tắt toàn màn hình", "Toggle full screen");
         }
         else
@@ -422,7 +434,7 @@ sealed class Studio : Window
             var language = Choices(["Tiếng Việt", "English"], English ? "English" : "Tiếng Việt", s =>
             {
                 English = s == "English";
-                menu.IsVisible = false;
+                Dismiss(menu);
                 Header();
                 Pad.Refresh(true);
                 Network.Localize();
@@ -454,7 +466,6 @@ sealed class Studio : Window
             }, false, T("Giấy phép thư viện", "Licenses")));
         }
         menu.Child = new ScrollViewer { Content = content, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        menu.IsVisible = true;
         Reveal(menu);
     }
     int revision;

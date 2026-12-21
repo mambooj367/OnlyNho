@@ -78,16 +78,55 @@ static class UI
     {
         Property = property, Duration = TimeSpan.FromMilliseconds(ms), Easing = new CubicEaseOut()
     };
-    // Animate only small controls. Moving the Skia viewport during input would
-    // invalidate its device-pixel cache and make the pointer drift.
-    public static void Reveal(Control element, double offset = -8)
+    public static void SetHeader(Control bar, RowDefinition row, int height, double amount)
     {
-        if (Reduced || !element.IsVisible)
-            return;
-        var slide = new TranslateTransform(0, offset);
-        element.RenderTransform = slide;
-        slide.Transitions = new Transitions { Motion(TranslateTransform.YProperty, 165) };
-        slide.Y = 0;
+        bar.ClipToBounds = true;
+        bar.IsVisible = amount > 0;
+        bar.IsHitTestVisible = amount == 1;
+        bar.Opacity = amount;
+        row.Height = new GridLength(height * amount);
+    }
+    sealed class PanelAnimation
+    {
+        public readonly Tween Track = new();
+        public bool Closing;
+        public double Offset;
+        public readonly TranslateTransform Slide = new();
+    }
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, PanelAnimation> motions = new();
+    public static bool Opened(Control c) => c.IsVisible && !(motions.TryGetValue(c, out var m) && m.Closing);
+    public static void Reveal(Control c, double offset = -8)
+    {
+        var m = motions.GetOrCreateValue(c);
+        double from = m.Closing ? c.Opacity : 0;
+        m.Closing = false;
+        m.Offset = offset;
+        c.IsVisible = true;
+        c.IsHitTestVisible = true;
+        c.RenderTransform = m.Slide;
+        m.Track.Start(c, 165, t =>
+        {
+            c.Opacity = from + (1 - from) * t;
+            m.Slide.Y = offset * (1 - c.Opacity);
+        });
+    }
+    public static void Dismiss(Control c, Action? done = null)
+    {
+        if (!Opened(c)) return;
+        var m = motions.GetOrCreateValue(c);
+        m.Closing = true;
+        c.IsHitTestVisible = false;
+        c.RenderTransform = m.Slide;
+        double from = c.Opacity;
+        m.Track.Start(c, 145, t =>
+        {
+            c.Opacity = from * (1 - t);
+            m.Slide.Y = m.Offset * (1 - c.Opacity);
+            if (t < 1) return;
+            c.IsVisible = false;
+            m.Closing = false;
+            done?.Invoke();
+        });
     }
     public static void SlideTo(TranslateTransform slide, double offset, bool vertical = false)
     {

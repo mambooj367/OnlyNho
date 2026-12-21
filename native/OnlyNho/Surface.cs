@@ -71,7 +71,6 @@ abstract class Surface : Control
         Change();
     }
     protected abstract bool Panning { get; }
-    protected virtual bool SmoothPan => false;
     View? panGoal;
     protected bool PanAnimating => panGoal.HasValue;
     protected View Destination => zoomGoal ?? panGoal ?? View;
@@ -88,7 +87,7 @@ abstract class Surface : Control
     // A new gesture takes over at the currently displayed position.
     protected void PanTo(View goal)
     {
-        if (Reduced || (!SmoothPan && !Held) || goal == View || TopLevel.GetTopLevel(this) is not { } root)
+        if (Reduced || goal == View || TopLevel.GetTopLevel(this) is not { } root)
         {
             StopPan();
             View = goal;
@@ -112,8 +111,8 @@ abstract class Surface : Control
         panTime = now;
         // Exponential damping is independent of display refresh rate.
         // Ease out after release without overshooting the pointer anchor.
-        double decay = SmoothPan ? (Held ? 36 : 28) : 10;
-        double trail = Math.Min(SmoothPan ? 96 : 6, distance * Math.Exp(-ms / decay));
+        double decay = Held ? 36 : 28;
+        double trail = Math.Min(96, distance * Math.Exp(-ms / decay));
         if (trail < .1 || Reduced)
         {
             View = goal;
