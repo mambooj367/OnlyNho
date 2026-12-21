@@ -1,15 +1,24 @@
-; Build with NSIS 3.11 or later, after publishing the self-contained win-x64 app.
+; NSIS 3.11+, amd64 Unicode. Build the UI plug-in first (see build.sh).
 Target amd64-unicode
 Unicode true
 RequestExecutionLevel user
 ManifestDPIAware true
+XPStyle on
 SetCompressor /SOLID lzma
 SetCompressorDictSize 16
-!include "MUI2.nsh"
 !include "WinVer.nsh"
+!include "LogicLib.nsh"
+!addplugindir /amd64-unicode "..\artifacts\installer"
 
 !define VERSION "3.0.0"
-!define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\OnlyNho"
+!ifdef PREVIEW
+  !define PRODUCT "OnlyNho Graph Preview"
+  !define BADGE "${VERSION}  ·  Bản thử nghiệm"
+!else
+  !define PRODUCT "OnlyNho"
+  !define BADGE "Phiên bản ${VERSION}"
+!endif
+!define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}"
 !ifndef APP
   !define APP "..\artifacts\win-x64\OnlyNho.exe"
 !endif
@@ -17,58 +26,111 @@ SetCompressorDictSize 16
   !define OUTPUT "..\artifacts\OnlyNho-Setup-${VERSION}-Win64.exe"
 !endif
 
-Name "OnlyNho"
+Name "${PRODUCT}"
 OutFile "${OUTPUT}"
-InstallDir "$LOCALAPPDATA\Programs\OnlyNho"
-BrandingText "OnlyNho ${VERSION}  ·  Windows x64"
+InstallDir "$LOCALAPPDATA\Programs\${PRODUCT}"
+Icon "..\OnlyNho\Assets\app.ico"
+UninstallIcon "..\OnlyNho\Assets\app.ico"
 VIProductVersion "${VERSION}.0"
-VIAddVersionKey "ProductName" "OnlyNho"
+VIAddVersionKey "ProductName" "${PRODUCT}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
-VIAddVersionKey "FileDescription" "OnlyNho Setup"
+VIAddVersionKey "FileDescription" "${PRODUCT} Setup"
 VIAddVersionKey "FileVersion" "${VERSION}.0"
 VIAddVersionKey "LegalCopyright" "OnlyNho"
 
-!define MUI_ICON "..\OnlyNho\Assets\app.ico"
-!define MUI_UNICON "..\OnlyNho\Assets\app.ico"
-!define MUI_WELCOMEPAGE_TITLE "Cài đặt OnlyNho ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "OnlyNho sẽ được cài cho tài khoản Windows hiện tại và xuất hiện trong menu Start.$\r$\n$\r$\nThư mục cài đặt$\r$\n$INSTDIR$\r$\n$\r$\nNếu OnlyNho đang chạy, hãy lưu tài liệu và đóng ứng dụng trước khi cài."
-!define MUI_WELCOMEPAGE_BUTTON "Cài đặt"
-!insertmacro MUI_PAGE_WELCOME
-!insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_TITLE "Đã cài đặt OnlyNho"
-!define MUI_FINISHPAGE_TEXT "Bạn có thể mở OnlyNho từ menu Start."
-!define MUI_FINISHPAGE_RUN "$INSTDIR\OnlyNho.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "Mở OnlyNho"
-!define MUI_FINISHPAGE_SHOWREADME
-!define MUI_FINISHPAGE_SHOWREADME_TEXT "Tạo lối tắt trên màn hình nền"
-!define MUI_FINISHPAGE_SHOWREADME_FUNCTION DesktopShortcut
-!define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
-!insertmacro MUI_PAGE_FINISH
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "Gỡ OnlyNho khỏi tài khoản Windows hiện tại? Bản nháp và tài liệu đã lưu sẽ được giữ lại."
-!insertmacro MUI_UNPAGE_CONFIRM
-!insertmacro MUI_UNPAGE_INSTFILES
-!insertmacro MUI_LANGUAGE "Vietnamese"
+Page instfiles
+UninstPage instfiles
+LoadLanguageFile "${NSISDIR}\Contrib\Language files\Vietnamese.nlf"
+Var Interactive
+Var DesktopLink
+
+; NSIS owns all file/registry operations. The UI waits for explicit confirmation
+; before the section starts. /S skips the plug-in and keeps existing shortcuts.
+!macro StartWizard
+  ${IfNot} ${Silent}
+    InitPluginsDir
+    File /oname=$PLUGINSDIR\logo.png "..\OnlyNho\Assets\header.png"
+    StrCpy $1 "${BADGE}"
+    StrCpy $2 "$PLUGINSDIR\logo.png"
+    StrCpy $3 "$INSTDIR"
+    StrCpy $4 "$DesktopLink"
+    OnlyNhoUI::Begin /NOUNLOAD
+    ${If} $0 == "cancel"
+      SetErrorLevel 1
+      Quit
+    ${ElseIf} $0 != "confirmed"
+      MessageBox MB_ICONSTOP "Không thể mở giao diện cài đặt OnlyNho."
+      Abort
+    ${EndIf}
+    StrCpy $DesktopLink "$4"
+    StrCpy $Interactive 1
+    ; The plug-in displays progress and the result instead of the NSIS pages.
+    SetSilent silent
+  ${EndIf}
+!macroend
 
 Function .onInit
   ${IfNot} ${AtLeastWin10}
     MessageBox MB_OK|MB_ICONSTOP "OnlyNho cần Windows 10 hoặc mới hơn." /SD IDOK
     Abort
   ${EndIf}
+  StrCpy $0 "install"
+  ${If} ${FileExists} "$INSTDIR\OnlyNho.exe"
+    StrCpy $0 "update"
+    ReadRegDWORD $DesktopLink HKCU "${ARP}" "DesktopShortcut"
+    ClearErrors ; The previous installation may have no optional shortcut.
+    ${IfNot} ${FileExists} "$DESKTOP\${PRODUCT}.lnk"
+      StrCpy $DesktopLink 0
+    ${EndIf}
+  ${EndIf}
+  !insertmacro StartWizard
 FunctionEnd
 
-Function DesktopShortcut
-  CreateShortcut "$DESKTOP\OnlyNho.lnk" "$INSTDIR\OnlyNho.exe"
-  IfErrors +2
-  WriteRegDWORD HKCU "${ARP}" "DesktopShortcut" 1
+Function un.onInit
+  StrCpy $0 "remove"
+  !insertmacro StartWizard
 FunctionEnd
+
+!macro ResultCallbacks prefix callback
+  Function ${callback}Failed
+    ${If} $Interactive == 1
+      StrCpy $0 "failed"
+      OnlyNhoUI::Finish
+    ${EndIf}
+  FunctionEnd
+
+  Function ${callback}Success
+    ${If} $Interactive == 1
+      StrCpy $0 "done"
+      OnlyNhoUI::Finish
+      !if "${prefix}" == ""
+        ${If} $0 == "launch"
+          ClearErrors
+          Exec '"$INSTDIR\OnlyNho.exe"'
+          ${If} ${Errors}
+            SetSilent normal
+            MessageBox MB_ICONEXCLAMATION "Không thể mở OnlyNho. Hãy thử mở từ menu Start."
+          ${EndIf}
+        ${EndIf}
+      !endif
+    ${EndIf}
+  FunctionEnd
+!macroend
+!insertmacro ResultCallbacks "" ".onInst"
+!insertmacro ResultCallbacks "un" "un.onUninst"
 
 Section "OnlyNho" SEC_APP
+  ClearErrors
   SetOutPath "$INSTDIR"
-  SetOverwrite on
+  IfErrors 0 +2
+    Abort
+  SetOverwrite try
   File /oname=OnlyNho.exe "${APP}"
+  IfErrors 0 +2
+    Abort
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateShortcut "$SMPROGRAMS\OnlyNho.lnk" "$INSTDIR\OnlyNho.exe"
-  WriteRegStr HKCU "${ARP}" "DisplayName" "OnlyNho"
+  CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\OnlyNho.exe"
+  WriteRegStr HKCU "${ARP}" "DisplayName" "${PRODUCT}"
   WriteRegStr HKCU "${ARP}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${ARP}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${ARP}" "DisplayIcon" "$INSTDIR\OnlyNho.exe,0"
@@ -78,22 +140,39 @@ Section "OnlyNho" SEC_APP
   WriteRegDWORD HKCU "${ARP}" "EstimatedSize" $0
   WriteRegDWORD HKCU "${ARP}" "NoModify" 1
   WriteRegDWORD HKCU "${ARP}" "NoRepair" 1
-  IfErrors 0 +3
-    MessageBox MB_OK|MB_ICONSTOP "Không thể hoàn tất cài đặt. Hãy kiểm tra quyền ghi và thử lại." /SD IDOK
+  ${If} ${Errors}
     Abort
+  ${EndIf}
+  ${If} $Interactive == 1
+    ${If} $DesktopLink == 1
+      CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\OnlyNho.exe"
+      IfErrors 0 +2
+        Abort
+      WriteRegDWORD HKCU "${ARP}" "DesktopShortcut" 1
+    ${Else}
+      ReadRegDWORD $0 HKCU "${ARP}" "DesktopShortcut"
+      ClearErrors
+      ${If} $0 == 1
+        Delete "$DESKTOP\${PRODUCT}.lnk"
+        IfErrors 0 +2
+          Abort
+        DeleteRegValue HKCU "${ARP}" "DesktopShortcut"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
 SectionEnd
 
 Section "Uninstall"
   ClearErrors
   Delete "$INSTDIR\OnlyNho.exe"
-  IfErrors 0 +3
-    MessageBox MB_OK|MB_ICONSTOP "Hãy đóng OnlyNho rồi thử gỡ lại." /SD IDOK
+  IfErrors 0 +2
     Abort
   ReadRegDWORD $0 HKCU "${ARP}" "DesktopShortcut"
+  ClearErrors
   ${If} $0 == 1
-    Delete "$DESKTOP\OnlyNho.lnk"
+    Delete "$DESKTOP\${PRODUCT}.lnk"
   ${EndIf}
-  Delete "$SMPROGRAMS\OnlyNho.lnk"
+  Delete "$SMPROGRAMS\${PRODUCT}.lnk"
   DeleteRegKey HKCU "${ARP}"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"

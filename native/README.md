@@ -63,4 +63,18 @@ dotnet publish native/OnlyNho/OnlyNho.csproj -c Release -r win-x64 --self-contai
 
 Chỉ đóng gói sau khi bộ thử in `PASS`. Lệnh đóng gói cục bộ tạo tệp `native/artifacts/win-x64/OnlyNho.exe`. Bộ thử chạy Avalonia Headless với bộ vẽ Skia thật, xuất ảnh minh chứng và đo riêng thời gian dựng hình trên CPU. Bài đo bút di chuyển và tẩy dùng cùng vùng vẽ 1440 × 848, tính cả xử lý sự kiện chuột mô phỏng và dựng ảnh Skia. Bộ thử cũng kiểm tra tẩy trên 10.000 nét và 200 nét giao nhau. Các số đo này không bao gồm độ trễ thiết bị nhập, trình điều khiển GPU, bộ ghép hình của Windows hoặc màn hình.
 
+### Bộ cài Windows
+
+Sau khi tạo `native/artifacts/win-x64/OnlyNho.exe`, dùng Bash, MinGW-w64 với G++ hỗ trợ C++17 và NSIS 3.11 trở lên có đích `amd64-unicode`.
+
+```sh
+bash native/installer/build.sh
+```
+
+Lệnh này biên dịch giao diện Win32 vào `native/artifacts/installer/OnlyNhoUI.dll` và nhúng nó vào `native/artifacts/OnlyNho-Setup-3.0.0-Win64.exe`. Người dùng chỉ cần tệp bộ cài. Nếu trình biên dịch có tên khác, đặt biến môi trường `CXX`. Có thể truyền `-DAPP=...` và `-DOUTPUT=...` với đường dẫn tuyệt đối để chọn tệp đầu vào và đầu ra.
+
+Để thử song song với bản chính, dùng `-DPREVIEW` cùng tệp ứng dụng thử nghiệm có thư mục bản nháp riêng. Tùy chọn này đổi tên thư mục chương trình, lối tắt và mục gỡ cài đặt thành `OnlyNho Graph Preview`. Nó không thay đổi cách tệp ứng dụng lưu dữ liệu.
+
+Khi kiểm thử, dùng **Tab** và **Shift + Tab** để chuyển giữa các nút, **Space** để bật tắt lối tắt và **Esc** để hủy trước khi cài. Kiểm tra cả cài lại khi có và không có lối tắt. Bộ cài và trình gỡ hỗ trợ `/S` để chạy không hiện cửa sổ. Sau khi gỡ, hãy kiểm tra lối tắt đã biến mất và bản nháp vẫn còn.
+
 Logo OnlyNho dùng ảnh chùm nho do chủ dự án cung cấp. Xem giấy phép thành phần tại `native/OnlyNho/Assets/Notices.txt` hoặc trong Cài đặt.
