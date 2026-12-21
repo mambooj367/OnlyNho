@@ -1,6 +1,8 @@
 #define NOMINMAX
 #include <windows.h>
 #include <commctrl.h>
+#include <shobjidl.h>
+#include <shlwapi.h>
 #include "Artwork.h"
 
 namespace {
@@ -14,7 +16,7 @@ enum class Page { Options, Working, Success, Failed };
 // The main thread runs the NSIS script. All window and GDI+ objects belong to
 // the UI thread. A confirmation event starts extraction, a message ends it.
 struct Session {
-    wchar_t version[100], logo[1024], path[1024];
+    wchar_t version[100], logo[1024], path[1024], product[100];
     bool remove, update, desktop, launch, canceled;
     HANDLE ready, thread;
     HWND window;
@@ -63,7 +65,7 @@ struct Wizard {
     Surface base, layer, frame, outgoing;
     int samples = 1;
     wchar_t path[1026]{};
-    bool wrapPath = false;
+
     Bitmap* logo{};
     const wchar_t* face = L"Segoe UI";
     const wchar_t* headline{};
@@ -110,6 +112,7 @@ struct Wizard {
         SetWindowText(window, headline);
         SetWindowText(button[Primary], action);
         SetWindowText(button[Cancel], options ? L"Hủy" : L"Đóng");
+        ShowWindow(button[Browse], options && !remove ? SW_SHOWNA : SW_HIDE);
         ShowWindow(button[Desktop], options && !remove ? SW_SHOWNA : SW_HIDE);
         ShowWindow(button[Primary], busy ? SW_HIDE : SW_SHOWNA);
         ShowWindow(button[Cancel], options || (page == Page::Success && !remove) ? SW_SHOWNA : SW_HIDE);
@@ -118,11 +121,48 @@ struct Wizard {
         wake();
     }
 
+    void browse() {
+        IFileOpenDialog* dialog = nullptr;
+        if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
+            MessageBox(window, L"Không thể mở hộp chọn thư mục.", L"OnlyNho", MB_ICONERROR);
+            return;
+        }
+        dialog->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT);
+        dialog->SetTitle(L"Chọn thư mục chứa ứng dụng OnlyNho");
+        IShellItem* folder = nullptr;
+        if (SUCCEEDED(dialog->Show(window)) && SUCCEEDED(dialog->GetResult(&folder))) {
+            PWSTR selected = nullptr;
+            if (SUCCEEDED(folder->GetDisplayName(SIGDN_FILESYSPATH, &selected))) {
+                wchar_t dest[MAX_PATH]{};
+                bool fits = wcslen(selected) + wcslen(session.product) + 18 < MAX_PATH;
+                if (fits) {
+                    lstrcpy(dest, selected);
+                    if (lstrcmpi(PathFindFileName(dest), session.product))
+                        PathAppend(dest, session.product);
+                }
+                if (!fits || (PathFileExists(dest) && !PathIsDirectoryEmpty(dest))) {
+                    MessageBox(window, fits ? L"Thư mục ứng dụng đã có dữ liệu. Hãy chọn nơi khác." :
+                        L"Đường dẫn quá dài. Hãy chọn thư mục gần ổ đĩa hơn.", L"OnlyNho", MB_ICONWARNING);
+                } else {
+                    lstrcpy(session.path, dest);
+                    Canvas c(base.dc, scale*samples, face);
+                    drawOptions(c);
+                }
+                CoTaskMemFree(selected);
+            }
+            folder->Release();
+        }
+        dialog->Release();
+        wake();
+    }
+
     void click(int id) {
         if (id == Minimize) {
             ShowWindow(window, SW_MINIMIZE);
         } else if (page == Page::Working) {
             return;
+        } else if (id == Browse) {
+            browse();
         } else if (id == Desktop) {
             wake();
         } else if (id == Primary && page == Page::Options) {
@@ -137,6 +177,26 @@ struct Wizard {
     }
 
     void drawOptions(Canvas& c) {
+        SolidBrush clear(bg);
+        c.g.FillRectangle(&clear, split+2, 48, width-split-6, 194);
+        lstrcpy(path, session.path);
+        Font f(face, 13, FontStyleRegular, UnitPixel);
+        RectF area;
+        c.g.MeasureString(path, -1, &f, PointF(), &area);
+        if (area.Width > 320) {
+            if (auto* end = wcsrchr(path, L'\\')) {
+                size_t at = end-path+1;
+                path[at] = 0;
+                c.g.MeasureString(path, -1, &f, PointF(), &area);
+                if (area.Width > 320) {
+                    wchar_t parent[1024];
+                    lstrcpy(parent, path);
+                    PathCompactPathEx(path, parent, 36, 0);
+                }
+                lstrcat(path, L"\n");
+                lstrcat(path, session.path+at);
+            }
+        }
         c.text(headline, left-2, 56, content+4, 48, 28, white, true);
         auto info = session.remove ? L"OnlyNho sẽ được gỡ khỏi tài khoản Windows này." :
             session.update ? L"Hãy đóng OnlyNho trước khi cài lại.\nBản nháp của bạn sẽ được giữ nguyên." :
@@ -144,8 +204,8 @@ struct Wizard {
         c.text(info, left, 103, content, 44, 15, muted);
         c.box(left, 155, content, 84, 13, card, line);
         c.folder();
-        c.text(L"Thư mục cài đặt", 372, wrapPath ? 165 : 173, 320, 22, 14, white, true);
-        c.text(path, 372, wrapPath ? 188 : 196, 326, wrapPath ? 38 : 24, 13, muted);
+        c.text(L"Thư mục cài đặt", 372, 165, 320, 22, 14, white, true);
+        c.text(path, 372, 190, 326, 38, 13, muted);
         if (session.remove) {
             c.text(L"Bản nháp và tài liệu đã lưu sẽ được giữ lại.", left, 242, content, 54, 15, mint);
         }
@@ -200,6 +260,9 @@ struct Wizard {
                 c.stroke(x-5, y-5, x+5, y+5, color, 1.6f);
                 c.stroke(x-5, y+5, x+5, y-5, color, 1.6f);
             }
+        } else if (id == Browse) {
+            c.box(b.X, b.Y, b.Width, b.Height, 8, blend(0xff203d40, 0xff285554, hot));
+            c.text(L"Đổi thư mục", b.X, b.Y, b.Width, b.Height, 13, mint, true, true);
         } else if (id == Desktop) {
             c.box(b.X, b.Y, b.Width, b.Height, 11, blend(bg, card, hot));
             c.box(334, y-9, 21, 14, 2, 0, muted, 1.6f);
@@ -400,18 +463,6 @@ struct Wizard {
         {
             Canvas c(base.dc, scale*samples, face);
             c.background(session.version);
-            lstrcpy(path, session.path);
-            Font f(face, 13, FontStyleRegular, UnitPixel);
-            RectF area;
-            c.g.MeasureString(path, -1, &f, PointF(), &area);
-            if (area.Width > 320) {
-                if (auto* end = wcsrchr(path, L'\\')) {
-                    size_t at = end-path+1;
-                    path[at] = L'\n';
-                    lstrcpy(path+at+1, session.path+at);
-                    wrapPath = true;
-                }
-            }
         }
         Bitmap source(session.logo);
         // Pre-scale the icon once, not on every animation frame.
@@ -429,7 +480,7 @@ struct Wizard {
         if (!window) return;
         session.window = window;
         SetWindowRgn(window, CreateRoundRectRgn(0, 0, w+1, h+1, px(32), px(32)), FALSE);
-        const wchar_t* labels[] = {L"", L"", shortcut, L"Thu nhỏ", L"Đóng cửa sổ"};
+        const wchar_t* labels[] = {L"", L"", shortcut, L"Thu nhỏ", L"Đóng cửa sổ", L"Đổi thư mục"};
         for (int i=0; i<Count; ++i) {
             const auto& b = bounds[i];
             button[i] = CreateWindow(L"BUTTON", labels[i], WS_VISIBLE | WS_CHILD | WS_TABSTOP |
@@ -474,7 +525,9 @@ DWORD WINAPI uiThread(void*) {
     ULONG_PTR token;
     GdiplusStartupInput input;
     if (GdiplusStartup(&token, &input, nullptr) == Ok) {
+        HRESULT init = OleInitialize(nullptr);
         Wizard().run();
+        if (SUCCEEDED(init)) OleUninitialize();
         GdiplusShutdown(token);
     }
     return 0;
@@ -497,12 +550,14 @@ extern "C" __declspec(dllexport) void Begin(HWND, int n, wchar_t* vars, void*, v
     lstrcpyn(session.version, vars+n, 100);
     lstrcpyn(session.logo, vars+n*2, 1024);
     lstrcpyn(session.path, vars+n*3, 1024);
+    lstrcpyn(session.product, vars+n*5, 100);
     session.desktop = vars[n*4] == L'1';
     session.ready = CreateEvent(nullptr, TRUE, FALSE, nullptr);
     if (!session.ready) return;
     session.thread = CreateThread(nullptr, 0, uiThread, nullptr, 0, nullptr);
     HANDLE wait[] = {session.ready, session.thread};
     if (session.thread && WaitForMultipleObjects(2, wait, FALSE, INFINITE) == WAIT_OBJECT_0) {
+        lstrcpyn(vars+n*3, session.path, n);
         lstrcpy(vars, L"confirmed");
         lstrcpy(vars+n*4, session.desktop ? L"1" : L"0");
     } else {

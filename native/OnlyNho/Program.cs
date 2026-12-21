@@ -459,7 +459,7 @@ sealed class Studio : Window
             reduce.IsCheckedChanged += (_, _) => { Reduced = reduce.IsChecked == true; Dirty(); };
             content.Children.Add(reduce);
             content.Children.Add(new Border { Height = 1, Background = B(Line) });
-            content.Children.Add(Strong("OnlyNho    3.0.0", 14));
+            content.Children.Add(Strong("OnlyNho    3.1.0", 14));
             content.Children.Add(Label(T("Cập nhật thủ công.", "Updates are manual.")));
             content.Children.Add(Btn("book", "Licenses", async () =>
             {

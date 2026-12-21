@@ -10,7 +10,7 @@ SetCompressorDictSize 16
 !include "LogicLib.nsh"
 !addplugindir /amd64-unicode "..\artifacts\installer"
 
-!define VERSION "3.0.0"
+!define VERSION "3.1.0"
 !ifdef PREVIEW
   !define PRODUCT "OnlyNho Graph Preview"
   !define BADGE "${VERSION}  ·  Bản thử nghiệm"
@@ -29,6 +29,7 @@ SetCompressorDictSize 16
 Name "${PRODUCT}"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\${PRODUCT}"
+InstallDirRegKey HKCU "${ARP}" "InstallLocation"
 Icon "..\OnlyNho\Assets\app.ico"
 UninstallIcon "..\OnlyNho\Assets\app.ico"
 VIProductVersion "${VERSION}.0"
@@ -43,6 +44,7 @@ UninstPage instfiles
 LoadLanguageFile "${NSISDIR}\Contrib\Language files\Vietnamese.nlf"
 Var Interactive
 Var DesktopLink
+Var PreviousDir
 
 ; NSIS owns all file/registry operations. The UI waits for explicit confirmation
 ; before the section starts. /S skips the plug-in and keeps existing shortcuts.
@@ -54,6 +56,7 @@ Var DesktopLink
     StrCpy $2 "$PLUGINSDIR\logo.png"
     StrCpy $3 "$INSTDIR"
     StrCpy $4 "$DesktopLink"
+    StrCpy $5 "${PRODUCT}"
     OnlyNhoUI::Begin /NOUNLOAD
     ${If} $0 == "cancel"
       SetErrorLevel 1
@@ -63,6 +66,7 @@ Var DesktopLink
       Abort
     ${EndIf}
     StrCpy $DesktopLink "$4"
+    StrCpy $INSTDIR "$3"
     StrCpy $Interactive 1
     ; The plug-in displays progress and the result instead of the NSIS pages.
     SetSilent silent
@@ -77,6 +81,13 @@ Function .onInit
   StrCpy $0 "install"
   ${If} ${FileExists} "$INSTDIR\OnlyNho.exe"
     StrCpy $0 "update"
+    ReadRegStr $1 HKCU "${ARP}" "InstallLocation"
+    ReadRegStr $2 HKCU "${ARP}" "UninstallString"
+    ${If} $1 == "$INSTDIR"
+    ${AndIf} $2 == '"$INSTDIR\Uninstall.exe"'
+    ${AndIf} ${FileExists} "$INSTDIR\Uninstall.exe"
+      StrCpy $PreviousDir "$INSTDIR"
+    ${EndIf}
     ReadRegDWORD $DesktopLink HKCU "${ARP}" "DesktopShortcut"
     ClearErrors ; The previous installation may have no optional shortcut.
     ${IfNot} ${FileExists} "$DESKTOP\${PRODUCT}.lnk"
@@ -159,6 +170,13 @@ Section "OnlyNho" SEC_APP
         DeleteRegValue HKCU "${ARP}" "DesktopShortcut"
       ${EndIf}
     ${EndIf}
+  ${EndIf}
+  ; Retire only the registered installation after the new copy succeeds.
+  ${If} $PreviousDir != ""
+  ${AndIf} $PreviousDir != "$INSTDIR"
+    Delete "$PreviousDir\Uninstall.exe"
+    Delete "$PreviousDir\OnlyNho.exe"
+    RMDir "$PreviousDir"
   ${EndIf}
 SectionEnd
 

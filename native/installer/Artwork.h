@@ -12,10 +12,10 @@ constexpr ARGB bg = 0xff101822, card = 0xff182431, line = 0xff2b3a4b,
     white = 0xfff4f7ff, muted = 0xffafc0d5, mint = 0xff68e6c0, coral = 0xffff999a,
     violet = 0xffc0acff, ink = 0xff0a1921;
 
-enum Control { Primary, Cancel, Desktop, Minimize, Close, Count };
+enum Control { Primary, Cancel, Desktop, Minimize, Close, Browse, Count };
 const RectF bounds[] = {
     {540, 344, 170, 48}, {422, 344, 104, 48}, {left, 245, content, 50},
-    {656, 7, 40, 32}, {698, 7, 40, 32}
+    {656, 7, 40, 32}, {698, 7, 40, 32}, {592, 161, 107, 28}
 };
 
 inline float unit(float t) { return std::clamp(t, 0.f, 1.f); }

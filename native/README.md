@@ -1,4 +1,4 @@
-# OnlyNho 3.0.0
+# OnlyNho 3.1.0
 
 Bản dành cho Windows x64 với giao diện mới cho Bảng vẽ, Đồ thị và Chia đôi. Bản này dùng Avalonia 11.3.18, SkiaSharp 2.88.9 và .NET 10. Giao diện chạy trực tiếp trên desktop. Không cần WebView2, trình duyệt, máy chủ HTTP hoặc bộ runtime .NET cài riêng khi dùng bản EXE đã đóng gói.
 
@@ -15,7 +15,7 @@ Chạy tệp EXE trên Windows 10/11 x64. Tệp chưa được ký Authenticode.
 - **Tẩy** dùng chỉ mục không gian để tìm nét gần con trỏ. Khi kéo, ứng dụng hiển thị phần giấy và các đối tượng bên dưới vùng tẩy. Khi thả, ứng dụng ghi thay đổi vào dữ liệu vector và tính lại vùng ảnh hưởng. Nhấn Esc để hủy khi đang kéo.
 - **Đồ thị** hỗ trợ đồ thị có hướng, trọng số, cạnh song song, khuyên, đỉnh cô lập, màu đỉnh và cạnh, khóa đỉnh, bố cục tự do và xếp cây theo gốc. Mỗi dòng trong danh sách cạnh có dạng `u`, `u v` hoặc `u v w`. Giới hạn 100 đỉnh, 400 cạnh.
 - **Chia đôi** đặt hai công cụ cạnh nhau. Kéo vạch giữa để chia lại diện tích hoặc nhấp đúp để chia đều. Hai tab riêng và chế độ chia đôi dùng chung nội dung.
-- **Dữ liệu** được lưu vào `%LOCALAPPDATA%\OnlyNho\Preview2\workspace.json`. Phiên bản 3.0.0 tiếp tục dùng bản nháp đã lưu ở Preview 2. Để chuyển bảng cũ, hãy lưu `.mambo-board` ở bản cũ rồi mở trong bản mới. Lịch sử hoàn tác tối đa 512 bước trong phiên. Bản nháp không lưu lịch sử.
+- **Dữ liệu** được lưu vào `%LOCALAPPDATA%\OnlyNho\Preview2\workspace.json`. Phiên bản 3.1.0 tiếp tục dùng bản nháp đã lưu ở Preview 2. Để chuyển bảng cũ, hãy lưu `.mambo-board` ở bản cũ rồi mở trong bản mới. Lịch sử hoàn tác tối đa 512 bước trong phiên. Bản nháp không lưu lịch sử.
 - **Cập nhật** thủ công.
 
 Bảng mới dùng đuôi `.onlynho-board`. OnlyNho vẫn đọc `.mambo-board` và sao chép bản nháp Preview 2 cũ khi chưa có bản nháp riêng.
@@ -76,7 +76,7 @@ Sau khi tạo `native/artifacts/win-x64/OnlyNho.exe`, dùng Bash, MinGW-w64 vớ
 bash native/installer/build.sh
 ```
 
-Lệnh này biên dịch giao diện Win32 vào `native/artifacts/installer/OnlyNhoUI.dll` và nhúng nó vào `native/artifacts/OnlyNho-Setup-3.0.0-Win64.exe`. Người dùng chỉ cần tệp bộ cài. Nếu trình biên dịch có tên khác, đặt biến môi trường `CXX`. Có thể truyền `-DAPP=...` và `-DOUTPUT=...` với đường dẫn tuyệt đối để chọn tệp đầu vào và đầu ra.
+Lệnh này biên dịch giao diện Win32 vào `native/artifacts/installer/OnlyNhoUI.dll` và nhúng nó vào `native/artifacts/OnlyNho-Setup-3.1.0-Win64.exe`. Người dùng chỉ cần tệp bộ cài. Nếu trình biên dịch có tên khác, đặt biến môi trường `CXX`. Có thể truyền `-DAPP=...` và `-DOUTPUT=...` với đường dẫn tuyệt đối để chọn tệp đầu vào và đầu ra.
 
 Để thử song song với bản chính, dùng `-DPREVIEW` cùng tệp ứng dụng thử nghiệm có thư mục bản nháp riêng. Tùy chọn này đổi tên thư mục chương trình, lối tắt và mục gỡ cài đặt thành `OnlyNho Graph Preview`. Nó không thay đổi cách tệp ứng dụng lưu dữ liệu.
 
