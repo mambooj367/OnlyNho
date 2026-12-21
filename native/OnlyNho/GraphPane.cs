@@ -284,15 +284,14 @@ sealed class GraphPane : Grid
         }
         else Dismiss(palette);
     }
-    public bool KeyEvent(Key key, KeyModifiers mods = 0)
+    public bool KeyEvent(Key key, KeyModifiers mods = 0, bool tabHeld = false)
     {
         if (Graph.Held)
         { if (key == Key.Escape) Graph.Cancel(); return true; }
         if (Ctrl(mods))
         {
-            if (key != Key.A) return false;
-            if (Shift(mods) && mods.HasFlag(KeyModifiers.Alt)) return false;
-            Graph.SelectAll(nodes: !mods.HasFlag(KeyModifiers.Alt), links: !Shift(mods));
+            if (key != Key.A || mods.HasFlag(KeyModifiers.Alt) || (tabHeld && Shift(mods))) return false;
+            Graph.SelectAll(nodes: !tabHeld, links: !Shift(mods));
         }
         else if (key == Key.Escape)
         { Graph.Clear(); showPalette = false; CloseData(); Graph.Refresh(); Graph.Focus(); }

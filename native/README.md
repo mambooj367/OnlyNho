@@ -42,7 +42,7 @@ Bảng mới dùng đuôi `.onlynho-board`. OnlyNho vẫn đọc `.mambo-board` 
 | Ctrl + nhấp trái trong đồ thị | Thêm hoặc bỏ một đỉnh, cạnh khỏi vùng chọn |
 | Ctrl + A trong đồ thị | Chọn toàn bộ đỉnh và cạnh |
 | Ctrl + Shift + A trong đồ thị | Chọn mọi đỉnh |
-| Ctrl + Alt + A trong đồ thị | Chọn mọi cạnh |
+| Ctrl + Tab + A trong đồ thị | Giữ Ctrl và Tab rồi nhấn A để chọn mọi cạnh |
 | L | Khóa các đỉnh đang chọn, hoặc mở khóa nếu tất cả đã khóa |
 | Nhấp đúp một đỉnh | Đảo trạng thái khóa của đỉnh đó |
 | Delete trong đồ thị | Xóa các đỉnh, cạnh đang chọn và các cạnh nối với đỉnh bị xóa |

@@ -68,7 +68,7 @@ sealed class Studio : Window
     bool closing, closed;
     double? start;
     double initial;
-    bool graphFocus;
+    bool graphFocus, graphTabHeld;
     public Studio(Storage? store)
     {
         storage = store;
@@ -176,7 +176,7 @@ sealed class Studio : Window
         }, RoutingStrategies.Tunnel, true);
         AddHandler(KeyDownEvent, (_, e) => Keys(e, false), RoutingStrategies.Tunnel);
         AddHandler(KeyUpEvent, (_, e) => Keys(e, true), RoutingStrategies.Tunnel);
-        Deactivated += (_, _) => { focusKeyDown = false; Pad.CloseQuick(false); Dismiss(menu); };
+        Deactivated += (_, _) => { graphTabHeld = focusKeyDown = false; Pad.CloseQuick(false); Dismiss(menu); };
         Closing += async (_, e) =>
         {
             if (storage == null || closed)
@@ -210,6 +210,9 @@ sealed class Studio : Window
     }
     void Keys(KeyEventArgs e, bool up)
     {
+        // Tab is a regular key, so its release must be observed even if focus moved.
+        if (up && e.Key is Key.Tab or Key.LeftCtrl or Key.RightCtrl)
+            graphTabHeld = false;
         if (!up && e.Key == Key.F1)
         { Options(true); e.Handled = true; return; }
         if (e.Key == Key.F11)
@@ -235,8 +238,13 @@ sealed class Studio : Window
         }
         if (tab == 1 || (tab == 2 && graphFocus && !Pad.Board.Held))
         {
-            if (!up)
-                e.Handled = Network.KeyEvent(e.Key, e.KeyModifiers);
+            if (!up && e.Key == Key.Tab && e.KeyModifiers == KeyModifiers.Control)
+            {
+                graphTabHeld = true;
+                e.Handled = true;
+            }
+            else if (!up)
+                e.Handled = Network.KeyEvent(e.Key, e.KeyModifiers, graphTabHeld);
         }
         else
             e.Handled = Pad.KeyEvent(e.Key, e.KeyModifiers, up);
@@ -369,6 +377,7 @@ sealed class Studio : Window
         Pad.Finish();
         Pad.CloseQuick(false);
         Dismiss(menu);
+        graphTabHeld = false;
         tab = next;
         graphFocus = tab == 1;
         padFrame.IsVisible = tab != 1;
@@ -424,7 +433,7 @@ sealed class Studio : Window
             Shortcut("Tab / Shift + Tab", "Chọn đỉnh hoặc cạnh", "Traverse graph");
             Shortcut("Ctrl + A", "Chọn toàn bộ đồ thị", "Select entire graph");
             Shortcut("Ctrl + Shift + A", "Chọn mọi đỉnh", "Select all vertices");
-            Shortcut("Ctrl + Alt + A", "Chọn mọi cạnh", "Select all edges");
+            Shortcut("Ctrl + Tab + A", "Chọn mọi cạnh", "Select all edges");
             Shortcut("L", "Khóa hoặc mở khóa đỉnh đã chọn", "Toggle selected locks");
             Shortcut("Del", "Xóa vùng chọn", "Delete selection");
             Shortcut("F11", "Bật hoặc tắt toàn màn hình", "Toggle full screen");
