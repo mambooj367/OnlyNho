@@ -71,6 +71,8 @@ abstract class Surface : Control
         Change();
     }
     protected abstract bool Panning { get; }
+    protected virtual bool NeedsSamples => false;
+    protected virtual double PanDecay => Held ? 36 : 28;
     View? panGoal;
     protected bool PanAnimating => panGoal.HasValue;
     protected View Destination => zoomGoal ?? panGoal ?? View;
@@ -111,7 +113,7 @@ abstract class Surface : Control
         panTime = now;
         // Exponential damping is independent of display refresh rate.
         // Ease out after release without overshooting the pointer anchor.
-        double decay = Held ? 36 : 28;
+        double decay = PanDecay;
         double trail = Math.Min(96, distance * Math.Exp(-ms / decay));
         if (trail < .1 || Reduced)
         {
@@ -232,7 +234,7 @@ abstract class Surface : Control
     {
         if (pointer == e.Pointer)
         {
-            if (Panning)
+            if (!NeedsSamples)
             {
                 var at = e.GetPosition(this);
                 Move(at, e.KeyModifiers);

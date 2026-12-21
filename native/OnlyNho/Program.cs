@@ -410,6 +410,8 @@ sealed class Studio : Window
     {
         var content = Stack(true, 13);
         content.Width = 330;
+        // Fluent overlays its scrollbar on the content, including the wide hover state.
+        content.Margin = new Thickness(0, 0, 20, 0);
         content.Children.Add(Ends(Strong(shortcuts ? T("Phím tắt", "Shortcuts") : T("Cài đặt", "Settings"), 18),
             Btn("close", T("Đóng", "Close"), () => Dismiss(menu))));
         if (shortcuts)

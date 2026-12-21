@@ -217,8 +217,48 @@ sealed class Board : Surface
     static Rect PaintedBounds(Item item) => item.Kind == "table"
         ? item.Box.Inflate(item.LineWidth / 2).TransformToAABB(item.Matrix)
         : item.Bounds;
-    static Rect SelectionFrame(View view, IEnumerable<Item> items) =>
-        SelectionFrame(view, items.Select(PaintedBounds).DefaultIfEmpty().Aggregate((a, b) => a.Union(b)));
+    // A single rotated image keeps its handles in the image's coordinate frame.
+    // Group selections and skewed items still use the enclosing screen rectangle.
+    static Rect SelectionFrame(View view, Dictionary<string, Item> items, out double angle)
+    {
+        angle = 0;
+        if (items.Count == 1 && items.Values.First() is { Kind: "image", Transform: not null } image)
+        {
+            var m = image.Matrix;
+            if (m.M11*m.M22 > m.M12*m.M21 && Math.Abs(m.M11*m.M21 + m.M12*m.M22) < 1e-7)
+            {
+                angle = Math.Atan2(m.M12, m.M11);
+                var center = image.Box.Center * m;
+                var extent = new P(image.Width * Len(new(m.M11, m.M12)), image.Height * Len(new(m.M21, m.M22))) / 2;
+                return SelectionFrame(view, new Rect(center - extent, center + extent));
+            }
+        }
+        return SelectionFrame(view, items.Values.Select(PaintedBounds).DefaultIfEmpty().Aggregate((a, b) => a.Union(b)));
+    }
+    static P LocalPointer(P at, Rect frame, double angle) =>
+        angle == 0 ? at : at * Matrix.CreateRotation(-angle, frame.Center);
+
+    // Advance by elapsed time, even if the pointer pauses between samples.
+    internal float DashPhase { get; private set; }
+    int dashRevision;
+    void MarchDashes()
+    {
+        if (Reduced || TopLevel.GetTopLevel(this) is not { } root) return;
+        int token = ++dashRevision;
+        TimeSpan? lastFrame = null;
+        void Frame(TimeSpan now)
+        {
+            if (token != dashRevision || Reduced || !IsEffectivelyVisible) return;
+            if (lastFrame is { } then)
+            {
+                DashPhase = (DashPhase + (float)(now - then).TotalSeconds * 24) % 10;
+                InvalidateVisual();
+            }
+            lastFrame = now;
+            root.RequestAnimationFrame(Frame);
+        }
+        root.RequestAnimationFrame(Frame);
+    }
     // Apply padding after projection so the gap stays fixed in screen units.
     static Rect SelectionFrame(View view, Rect bounds) => view.Screen(bounds).Inflate(6);
     static bool OnResizeHandle(P at, Rect screenBounds) => Len(at - screenBounds.BottomRight) < 10;
@@ -252,7 +292,8 @@ sealed class Board : Surface
             return;
         if (drag == Drag.None && Editing == null && Selected.Count > 0 && cursor is P at)
         {
-            var frame = SelectionFrame(View, Selected.Values);
+            var frame = SelectionFrame(View, Selected, out var angle);
+            at = LocalPointer(at, frame, angle);
             if (OnRotationHandle(at, frame))
             { Cursor = RotateCursor.Value; return; }
             if (OnResizeHandle(at, frame))
@@ -285,6 +326,7 @@ sealed class Board : Surface
     }
     bool OtherPart(Item hit) => rests.ContainsKey(hit.Id) && !Ink.Hit(Selected[hit.Id], start, 5 / View.Scale);
     protected override bool Panning => drag == Drag.Pan;
+    protected override bool NeedsSamples => drag is Drag.Ink or Drag.Erase;
     protected override void Start(P at, bool middle, KeyModifiers mods, int clicks)
     {
         if (Editing is { } edit)
@@ -317,7 +359,8 @@ sealed class Board : Surface
         else
         {
             selection = Item.Extent(Selected.Values);
-            var r = SelectionFrame(View, Selected.Values);
+            var r = SelectionFrame(View, Selected, out var angle);
+            at = LocalPointer(at, r, angle);
             if (Selected.Count > 0 && OnRotationHandle(at, r))
                 drag = Drag.Rotate;
             else if (Ctrl(mods) || MultiSelect)
@@ -356,6 +399,7 @@ sealed class Board : Surface
                 selection = Item.Extent(Selected.Values);
                 drag = Selected.Count == 0 ? Drag.Box : Drag.Move;
             }
+            if (drag is Drag.Rotate or Drag.Scale) MarchDashes();
             UpdateSelectionCursor();
             ControlsChanged();
         }
@@ -437,6 +481,18 @@ sealed class Board : Surface
                 var resized = Ink.FitText(i with { FontSize = size });
                 return resized.Move(selection.TopLeft - resized.Bounds.TopLeft);
             }
+            if (drag == Drag.Scale && Selected.Count == 1 && i.Kind == "image" && i.Transform != null &&
+                i.Matrix.TryInvert(out var inverse))
+            {
+                SelectionFrame(View, Selected, out var tilt);
+                if (tilt != 0)
+                {
+                    var local = at * inverse - start * inverse;
+                    double ratio = 1 + (local.X*i.Width + local.Y*i.Height) / (i.Width*i.Width + i.Height*i.Height);
+                    return i with { Width = Math.Clamp(uniform ? i.Width*ratio : i.Width+local.X, 1, 16000),
+                        Height = Math.Clamp(uniform ? i.Height*ratio : i.Height+local.Y, 1, 16000) };
+                }
+            }
             if (drag == Drag.Scale && Selected.Count == 1 && i.Kind != "ink" && i.Transform == null)
             {
                 double scale = Math.Clamp(factor, 16 / Math.Min(i.Width, i.Height), Math.Max(16 / Math.Min(i.Width, i.Height), 16000 / Math.Max(i.Width, i.Height)));
@@ -455,6 +511,7 @@ sealed class Board : Surface
     {
         if (!cancel)
             Move(at, mods);
+        dashRevision++;
         var kind = drag;
         drag = Drag.None;
         if (!cancel)
@@ -536,7 +593,9 @@ sealed class Board : Surface
             patch = null;
         var update = erase?.Removal ?? patch;
         var select = Mode == Tool.Select && Selected.Count > 0 && Editing == null;
-        var sel = select ? SelectionFrame(view, (transformed ?? Selected).Values) : default;
+        double tilt = 0;
+        var sel = select ? SelectionFrame(view, transformed ?? Selected, out tilt) : default;
+        float phase = DashPhase;
         var individual = select && Selected.Count is > 1 and <= 256
             ? (transformed ?? Selected).Values.Select(i => SelectionFrame(view, PaintedBounds(i))).ToArray() : [];
         var box = drag == Drag.Box ? view.Screen(Box(start, last)) : default;
@@ -586,19 +645,27 @@ sealed class Board : Surface
             pen.Style = SKPaintStyle.Stroke;
             if (select)
             {
-                using var dash = SKPathEffect.CreateDash([6f, 4f], 0);
+                c.Save();
+                if (tilt != 0) c.RotateRadians((float)tilt, (float)sel.Center.X, (float)sel.Center.Y);
+                using var dash = SKPathEffect.CreateDash([6f, 4f], phase);
                 pen.PathEffect = dash;
                 pen.Color = pen.Color.WithAlpha(128);
                 foreach (var outline in individual)
                     c.DrawRect(outline.Sk(), pen);
                 pen.Color = pen.Color.WithAlpha(255);
-                c.DrawRect(sel.Sk(), pen);
+                // Independent sides avoid shifting the other three dash patterns
+                // when one side changes length during a resize.
+                c.DrawLine(sel.TopLeft.Sk(), sel.TopRight.Sk(), pen);
+                c.DrawLine(sel.TopRight.Sk(), sel.BottomRight.Sk(), pen);
+                c.DrawLine(sel.BottomRight.Sk(), sel.BottomLeft.Sk(), pen);
+                c.DrawLine(sel.BottomLeft.Sk(), sel.TopLeft.Sk(), pen);
                 pen.PathEffect = null;
                 var top = RotationHandle(sel);
                 c.DrawLine(new P(sel.Center.X, sel.Y).Sk(), top.Sk(), pen);
                 using var fill = new SKPaint { Color = SKColor.Parse(PanelColor), IsAntialias = true };
                 foreach (var p in new[] { sel.BottomRight, top })
                 { c.DrawCircle(p.Sk(), 6, fill); c.DrawCircle(p.Sk(), 6, pen); }
+                c.Restore();
             }
             if (box.Width + box.Height > 0)
             {

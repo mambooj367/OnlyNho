@@ -41,15 +41,11 @@ sealed class Graph : Surface
     }
     public View TreeFit(double reserved)
     {
-        var fit = FitView();
-        if (reserved > 0 && Bounds.Width - reserved > 180)
-        {
-            double available = (Bounds.Width - reserved) / Scale;
-            double scale = Math.Min(fit.Scale, available / Model.Width);
-            fit = new View(380 - reserved / (2 * Scale) - Model.Width * scale / 2,
-                240 - Model.Height * scale / 2, scale);
-        }
-        return fit;
+        var bounds = Model.LayoutBounds();
+        double inset = Bounds.Width - reserved > 180 ? reserved / Scale : 0;
+        double width = inset > 0 ? Math.Min(760, Bounds.Width / Scale - inset) : 760;
+        double scale = Math.Min(width / bounds.Width, 480 / bounds.Height);
+        return new View(380 - inset/2 - bounds.Center.X * scale, 240 - bounds.Center.Y * scale, scale);
     }
     public void FinishLayout()
     {
@@ -57,16 +53,16 @@ sealed class Graph : Surface
         starts = null;
     }
     public Action<bool> Updated = _ => { };
-    double FitScale => Math.Min(760 / Model.Width, 480 / Model.Height);
     double Scale => Math.Max(.01, Math.Min(Bounds.Width / 760, Bounds.Height / 480));
     public View Actual => new(Center.X + Scale * (View.X - 380), Center.Y + Scale * (View.Y - 240), Scale * View.Scale);
     protected override double Max => 3;
-    protected override double Min => Math.Min(.45, FitScale);
+    protected override double Min => Math.Min(.1, FitView().Scale);
     protected override P AnchorFor(P p) => (p - Center) / Scale + new P(380, 240);
     P start, origin;
     string? pin;
     bool pan, dragged;
     protected override bool Panning => pan;
+    protected override double PanDecay => Held ? 14 : 24;
     bool queued;
     TimeSpan? previousFrame;
     double accumulated;
@@ -122,7 +118,7 @@ sealed class Graph : Surface
         queued = true;
         root.RequestAnimationFrame(Advance);
     }
-    public View FitView() => new((760 - Model.Width * FitScale) / 2, (480 - Model.Height * FitScale) / 2, FitScale);
+    public View FitView() => TreeFit(0);
     public void Fit() => SetView(FitView());
     void SelectOnly(string? vertex, Edge? edge)
     {
@@ -259,7 +255,7 @@ sealed class Graph : Surface
                 origin = DisplayPosition(hit.Label);
             }
             else if (edge == null)
-            { pan = true; origin = new(View.X, View.Y); }
+            { pan = true; origin = new(View.X, View.Y); if (middle) return; }
         }
         Refresh();
     }
@@ -288,16 +284,36 @@ sealed class Graph : Surface
         pan = false;
         Change();
     }
+    readonly GraphLayer layer = new();
+    GraphLink[] lastLinks = [];
+    // Never mutate arrays already handed off to Avalonia's render thread.
+    GraphLink[] CaptureLinks()
+    {
+        var result = lastLinks.Length == Model.Edges.Count ? lastLinks : new GraphLink[Model.Edges.Count];
+        for (int i = 0; i < result.Length; ++i)
+        {
+            var edge = Model.Edges[i];
+            var next = new GraphLink(DisplayPosition(edge.A), DisplayPosition(edge.B), edge.Bend,
+                edge.A == edge.B ? edge.Loop : -1, edge.Tone, edge.Weight, edges.Contains(edge));
+            if (result == lastLinks)
+            {
+                if (result[i] == next) continue;
+                result = (GraphLink[])lastLinks.Clone();
+            }
+            result[i] = next;
+        }
+        return lastLinks = result;
+    }
     internal override Action<SKCanvas> Snapshot()
     {
         var size = Bounds.Size;
         var v = Actual;
         var nodes = Model.Nodes.Values.Select(n => (node: n, pos: DisplayPosition(n.Label), active: vertices.Contains(n.Label) || n.Label == From)).ToArray();
-        var links = Model.Edges.Select(e => (curve: Shape(e), edge: e, active: edges.Contains(e))).ToArray();
-        bool directed = Model.Directed;
+        var links = CaptureLinks();
+        bool directed = Model.Directed, zooming = Zooming;
         return c =>
         {
-            Background(c, size, v, true);
+            layer.Paint(c, size, v, links, directed, zooming);
             c.Save();
             c.Translate((float)v.X, (float)v.Y);
             c.Scale((float)v.Scale);
@@ -313,44 +329,15 @@ sealed class Graph : Surface
                 Color = SKColors.White,
                 SubpixelText = true
             };
-            var normal = SKColor.Parse("#809CB9");
             var active = SKColor.Parse(Gold);
-            foreach (var link in links)
-            {
-                var shape = link.curve;
-                var edge = link.edge;
-                pen.Color = edge.Tone != null ? Tones.Get(edge.Tone) : link.active ? active : normal;
-                pen.StrokeWidth = link.active ? 3.4f : 1.8f;
-                using var path = shape.Path();
-                if (link.active)
-                {
-                    using var halo = Ink.Pen(active.WithAlpha(72), 9);
-                    c.DrawPath(path, halo);
-                }
-                c.DrawPath(path, pen);
-                if (directed)
-                {
-                    var d = shape.End - shape.C2;
-                    d /= Math.Max(.01, Len(d));
-                    var n = new P(-d.Y, d.X);
-                    using var arrow = new SKPath();
-                    arrow.AddPoly([(shape.End + 4 * d).Sk(), (shape.End - 7 * d + n * 5).Sk(), (shape.End - 7 * d - n * 5).Sk()], true);
-                    fill.Color = pen.Color;
-                    c.DrawPath(arrow, fill);
-                }
-                if (edge.Weight != "")
-                {
-                    float half = text.MeasureText(edge.Weight) / 2 + 7;
-                    var center = shape.Label.Sk();
-                    var pill = new SKRect(center.X - half, center.Y - 11, center.X + half, center.Y + 11);
-                    fill.Color = SKColor.Parse("#273649");
-                    c.DrawRoundRect(pill, 7, 7, fill);
-                    text.Color = active;
-                    c.DrawText(edge.Weight, center.X, center.Y + 4.5f, text);
-                }
-            }
+            var paper = SKColor.Parse(GraphPaper);
+            var dark = SKColor.Parse(Bg);
             foreach (var (node, pos, selected) in nodes)
             {
+                var point = v.Screen(pos);
+                double margin = 32*v.Scale;
+                if (point.X < -margin || point.Y < -margin || point.X > size.Width + margin || point.Y > size.Height + margin)
+                    continue;
                 var p = pos.Sk();
                 var tone = node.Tone != null ? Tones.Get(node.Tone) : active;
                 pen.Color = tone;
@@ -360,14 +347,14 @@ sealed class Graph : Surface
                     fill.Color = tone.WithAlpha(56);
                     c.DrawCircle(p, 29, fill);
                 }
-                fill.Color = selected ? tone : SKColor.Parse("#1A293B");
+                fill.Color = selected ? tone : new SKColor(26,41,59);
                 c.DrawCircle(p, 21, fill);
                 if (node.Tone != null && !selected)
                 { fill.Color = tone.WithAlpha(65); c.DrawCircle(p, 21, fill); }
                 c.DrawCircle(p, 21, pen);
                 if (node.Locked)
                 {
-                    fill.Color = SKColor.Parse(GraphPaper);
+                    fill.Color = paper;
                     c.DrawCircle(p.X + 15, p.Y - 15, 8, fill);
                     fill.Color = tone;
                     c.DrawRoundRect(new SKRect(p.X + 11, p.Y - 16, p.X + 19, p.Y - 10), 1, 1, fill);
@@ -375,9 +362,10 @@ sealed class Graph : Surface
                     c.DrawCircle(p.X + 15, p.Y - 17, 2.5f, pen);
                 }
                 text.Color = selected && tone.Red * .3 + tone.Green * .59 + tone.Blue * .11 > 144
-                    ? SKColor.Parse(Bg) : SKColors.White;
+                    ? dark : SKColors.White;
                 text.TextSize = 16;
-                text.TextSize *= Math.Min(1, 35 / Math.Max(1, text.MeasureText(node.Label)));
+                if (node.Label.Length > 2)
+                    text.TextSize *= Math.Min(1, 35 / Math.Max(1, text.MeasureText(node.Label)));
                 c.DrawText(node.Label, p.X, p.Y + text.TextSize * .35f, text);
             }
             c.Restore();

@@ -38,6 +38,17 @@ void Shot(string name)
     frame.Save(Path.Combine(output, name + ".png"));
 }
 Pump();
+if (args.Contains("--graph-bench"))
+{
+    w.Select(1);
+    Pump();
+    w.Width += 1440 - w.Network.Graph.Bounds.Width;
+    w.Height += 848 - w.Network.Graph.Bounds.Height;
+    Pump();
+    GraphBench.Run(w.Network.Graph);
+    w.Close();
+    return;
+}
 if (!w.Pad.Board.IsEffectivelyVisible || w.Network.Graph.IsEffectivelyVisible)
     throw new Exception("Expected whiteboard at startup");
 int passed = 0;
@@ -637,6 +648,66 @@ b.Delete();
 b.Choose(Tool.Pen);
 
 
+{
+    var image = new Item { Kind = "image", Src = sampleImage, Width = 240, Height = 120, X = 220, Y = 192 };
+    b.History.Load([image]);
+    b.All();
+    Pump();
+    var center = BoardPoint(image.Box.Center);
+    var handle = center - new P(0, 88);
+    var phase = b.DashPhase;
+    w.MouseDown(handle, MouseButton.Left);
+    w.MouseMove(center + new P(88, 0), LeftMouseButton);
+    Until(() => b.DashPhase != phase);
+    Check(phase != b.DashPhase, "Dash phase advances while rotating an image");
+    w.MouseUp(center + new P(88, 0), MouseButton.Left);
+    Pump();
+    var rotated = b.Only!;
+    var fixedCorner = rotated.Box.TopLeft * rotated.Matrix;
+    var sizing = center + new P(-66,126);
+    phase = b.DashPhase;
+    w.MouseDown(sizing, MouseButton.Left);
+    w.MouseMove(sizing + new P(-20, 60), LeftMouseButton);
+    Until(() => b.DashPhase != phase);
+    Check(phase != b.DashPhase, "Dash phase advances on rotated resize");
+    w.MouseUp(sizing + new P(-20,60), MouseButton.Left);
+    Pump();
+    Check(Math.Abs(b.Only!.Width - 300) < .01 && Math.Abs(b.Only.Height - 140) < .01 &&
+        Len(b.Only.Box.TopLeft * b.Only.Matrix - fixedCorner) < .01, "Rotated resize keeps opposite corner fixed");
+    Shot("rotated-image");
+    phase = b.DashPhase;
+    Thread.Sleep(35);
+    Pump();
+    Check(b.DashPhase == phase, "Dash animation stops on release");
+    b.Delete();
+    b.Choose(Tool.Pen);
+}
+{
+    // Reuse an edge layer, then move, repaint and remove one link. A stale
+    // bitmap would leave a horizontal line at the old position.
+    using var frame = new SKBitmap(380, 190);
+    using var paint = new SKCanvas(frame);
+    var layer = new GraphLayer();
+    GraphLink LinkAt(int y, string? tone = null) => new(new(20,y), new(330,y), 0, -1, tone, "", false);
+    GraphLink[] links = [LinkAt(45), .. Enumerable.Repeat(LinkAt(150),79)];
+    void PaintLinks(View v) => layer.Paint(paint, new Size(380,190), v, links, false, false);
+    PaintLinks(View.Default);
+    PaintLinks(View.Default);
+    var expected = frame.GetPixel(151,45);
+    PaintLinks(new View(0,10,1));
+    Check(frame.GetPixel(151,55) == expected && frame.GetPixel(151,45) != expected, "Edge cache tracks pan and does not ghost");
+    links = [LinkAt(76), .. links.Skip(1)];
+    PaintLinks(View.Default);
+    links = [LinkAt(85), .. links.Skip(1)];
+    PaintLinks(View.Default);
+    Check(frame.GetPixel(151,85) == expected && frame.GetPixel(151,76) != expected, "Live edges move over stationary layer");
+    links = [LinkAt(85,"rose"), .. links.Skip(1)];
+    PaintLinks(View.Default);
+    Check(frame.GetPixel(151,85).Red > expected.Red, "Recolor invalidates cached edge");
+    links = [];
+    PaintLinks(View.Default);
+    Check(frame.GetPixel(151,85) == SKColor.Parse(GraphPaper), "Clearing graph clears cached edges");
+}
 var dense = Enumerable.Range(0, 1000).Select(i => new Item
 {
     Kind = "ink",
@@ -1101,6 +1172,12 @@ Pump();
     Mouse(emptyArea, emptyArea + new P(80, 10));
     Until(() => graph.View == graph.SavedView);
     Check(Len(graph.Actual.Screen(new P(0, 0)) - beforeDrag - new P(80, 10)) < .001, "Left drag pans graph to its exact destination");
+    graph.Add(new P(-2700, 1600));
+    graph.Add(new P(4500, -3200));
+    var far = model.Nodes[graph.Vertex!].Position;
+    Check(far == new P(4500,-3200) && model.Nodes.Values.Any(n => n.Position == new P(-2700,1600)), "Place nodes outside all four old boundaries");
+    graph.Fit();
+    Check(model.Nodes.Values.All(n => graph.Area.Contains(graph.Actual.Screen(n.Position))), "Fit includes distant vertices");
     w.Network.Restore(initialGraph);
     graph.Focus();
     Pump();
@@ -1310,6 +1387,11 @@ Check(BoardPoint(default).Y == 0 && GraphPoint(default).Y == 0 &&
 Check(Find("Eraser") != null, "Restore header tools");
 KeyTap(Key.F1);
 Check(Find("Close") != null, "Keyboard shortcut reference");
+var shortcuts = Find("Close").FindAncestorOfType<ScrollViewer>()!;
+var lastKey = shortcuts.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "F11");
+Check(shortcuts.Bounds.Width - lastKey.TranslatePoint(new P(lastKey.Bounds.Width, 0), shortcuts)!.Value.X >= 21,
+    "Scroll bar has its own gutter outside shortcut labels");
+Shot("shortcuts-compact");
 KeyTap(Key.Escape);
 ClickControl(Find("Pen color"));
 ClickControl(Find("rose"));

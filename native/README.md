@@ -9,6 +9,7 @@ Chạy tệp EXE trên Windows 10/11 x64. Tệp chưa được ký Authenticode.
 - **Bảng vẽ** luôn mở khi khởi động. Bảng có bút, đường thẳng, tẩy tròn hoặc vuông, chọn từng phần sau khi tẩy, kéo, đổi kích thước, xoay, lật, chữ nhiều màu, ảnh và bảng. Nét vẽ dùng đường cong vector. Bảng lớn giữ một lớp hình ở đúng độ phân giải hiện tại. Khi zoom, đổi DPI hoặc kết thúc kéo, ứng dụng dựng lại từ vector.
 - **Ô chữ** mới dùng Consolas và tự co giãn theo nội dung. Nhấn Enter để xuống dòng. Kéo góc dưới bên phải để thay đổi cỡ chữ từ 8 đến 128 px.
 - **Ký hiệu toán học** có trong thanh định dạng khi đang nhập chữ. Nhấn ∑ hoặc Ctrl + M để mở bảng, chọn nhóm rồi bấm ký hiệu để chèn tại con trỏ hoặc thay phần đang bôi đen. Di chuột lên ký hiệu để xem cách gõ nhanh. Nhấn Esc để đóng bảng và tiếp tục nhập.
+- **Chỉnh ảnh** bằng công cụ Chọn. Kéo tay nắm tròn phía trên để xoay hoặc kéo góc dưới bên phải để đổi kích thước theo trục của ảnh. Giữ Shift để giữ tỉ lệ. Khung nét đứt chạy trong lúc chỉnh và dừng khi thả chuột. Bạn có thể tắt hiệu ứng trong Cài đặt bằng **Giảm chuyển động**.
 - **Gõ nhanh** bằng cách nhập \sqrt, \pi, \leq, \sum, ^2 hoặc _1 rồi nhấn Tab để chèn √, π, ≤, ∑, ² hoặc ₁. Các ký hiệu là văn bản Unicode và có thể sao chép. Ô chữ không dàn trang công thức LaTeX.
 - **Làm mượt nét vẽ** bật sẵn trong Cài đặt. Bộ lọc giảm rung ở các điểm bên trong nét vẽ, giữ nguyên điểm đầu và vị trí đầu bút. Tắt tùy chọn này nếu muốn lưu trực tiếp các điểm lấy mẫu. Thay đổi chỉ áp dụng cho nét vẽ mới.
 - **Tẩy** dùng chỉ mục không gian để tìm nét gần con trỏ. Khi kéo, ứng dụng hiển thị phần giấy và các đối tượng bên dưới vùng tẩy. Khi thả, ứng dụng ghi thay đổi vào dữ liệu vector và tính lại vùng ảnh hưởng. Nhấn Esc để hủy khi đang kéo.
@@ -62,6 +63,10 @@ dotnet publish native/OnlyNho/OnlyNho.csproj -c Release -r win-x64 --self-contai
 ```
 
 Chỉ đóng gói sau khi bộ thử in `PASS`. Lệnh đóng gói cục bộ tạo tệp `native/artifacts/win-x64/OnlyNho.exe`. Bộ thử chạy Avalonia Headless với bộ vẽ Skia thật, xuất ảnh minh chứng và đo riêng thời gian dựng hình trên CPU. Bài đo bút di chuyển và tẩy dùng cùng vùng vẽ 1440 × 848, tính cả xử lý sự kiện chuột mô phỏng và dựng ảnh Skia. Bộ thử cũng kiểm tra tẩy trên 10.000 nét và 200 nét giao nhau. Các số đo này không bao gồm độ trễ thiết bị nhập, trình điều khiển GPU, bộ ghép hình của Windows hoặc màn hình.
+
+### Đo hiệu năng đồ thị
+
+Chạy `dotnet run -c Release --project native/Tests --no-restore -- native/artifacts/tests --graph-bench` để đo riêng thời gian chụp trạng thái và vẽ bằng Skia trên CPU ở 1440 × 848. Mỗi tình huống có 24 khung làm nóng và 180 khung đo. Các tình huống gồm kéo vùng nhìn của đồ thị mẫu, kéo vùng nhìn của đồ thị 100 đỉnh và 400 cạnh, thay đổi vị trí một đỉnh và cập nhật bố cục tự do. Bài đo không bao gồm sự kiện chuột hoặc thời gian hiển thị trên màn hình.
 
 ### Bộ cài Windows
 

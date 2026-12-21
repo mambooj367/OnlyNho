@@ -187,7 +187,8 @@ sealed class GraphPane : Grid
         if (Graph.VertexCount == 0) Lock(locked);
         else { Graph.LockSelected(locked); Graph.Focus(); }
     }
-    string? barKey;
+    string? barKey, paletteKey;
+    Button? lockButton, unlockButton;
     void Refresh()
     {
         var g = Graph.Model;
@@ -196,10 +197,7 @@ sealed class GraphPane : Grid
         hint.Text = T("Chọn Thêm đỉnh hoặc nhập danh sách cạnh.", "Add a vertex or enter an edge list.");
         hint.IsVisible = !focusMode && g.Nodes.Count == 0 && Graph.Mode != GraphMode.Vertex;
         tree.IsEnabled = g.Error == "" && g.Nodes.Count > 0;
-        bool selected = Graph.Count > 0, hasNodes = Graph.VertexCount > 0;
-        var tones = Graph.SelectedTones.Distinct().Take(2).ToArray();
-        bool mixed = tones.Length > 1;
-        string? tone = mixed ? null : tones.FirstOrDefault();
+        bool hasNodes = Graph.VertexCount > 0;
         string counts = English ? $"{Graph.VertexCount} nodes · {Graph.EdgeCount} edges" : $"{Graph.VertexCount} đỉnh · {Graph.EdgeCount} cạnh";
         int size = Bounds.Width switch { < 380 => 0, < 560 => 1, < 920 => 2, _ => 3 };
         summary.Text = English ? $"{g.Nodes.Count} nodes   ·   {g.Edges.Count} edges" : $"{g.Nodes.Count} đỉnh   ·   {g.Edges.Count} cạnh";
@@ -214,9 +212,25 @@ sealed class GraphPane : Grid
             _ when Graph.Edge != null => T("Nhấn Delete để xóa cạnh", "Press Delete to remove edge"),
             _ => T("Kéo để di chuyển  ·  Ctrl + nhấp để chọn nhiều", "Drag to move  ·  Ctrl + click to multi-select")
         };
-        var key = $"{English}/{size}/{Graph.Mode}/{counts}/{tone}/{mixed}/{showPalette}/{Opened(data)}/{Graph.Vertex}/{Graph.Edge?.Key}/{g.Directed}/{focusMode}";
-        if (barKey == key)
+        if (showPalette) RefreshPalette(size, counts);
+        else if (paletteKey != null)
+        {
+            paletteKey = null;
+            Dismiss(palette);
+        }
+        // Moving the selection between vertices only changes the text and swatches.
+        var lockTip = hasNodes ? T("Khóa đỉnh đã chọn", "Lock selected vertices") : T("Khóa tất cả", "Lock all");
+        var unlockTip = hasNodes ? T("Mở khóa đỉnh đã chọn", "Unlock selected vertices") : T("Mở khóa tất cả", "Unlock all");
+        var key = $"{English}/{size}/{Graph.Mode}/{showPalette}/{Opened(data)}/{focusMode}";
+        if (barKey == key && lockButton != null && unlockButton != null)
+        {
+            if (!Equals(ToolTip.GetTip(lockButton), lockTip))
+            {
+                Tip(lockButton, lockTip);
+                Tip(unlockButton, unlockTip);
+            }
             return;
+        }
         barKey = key;
         data.Margin = new(8, focusMode ? 8 : 70, 12, 12);
         var info = Stack(false, 9, Glyph("graph", Gold, 21));
@@ -230,8 +244,8 @@ sealed class GraphPane : Grid
             info.Children.Add(summary);
         }
         var actions = Stack(false, 2,
-            Btn("lock", hasNodes ? T("Khóa đỉnh đã chọn", "Lock selected vertices") : T("Khóa tất cả", "Lock all"), () => LockAction(true)),
-            Btn("unlock", hasNodes ? T("Mở khóa đỉnh đã chọn", "Unlock selected vertices") : T("Mở khóa tất cả", "Unlock all"), () => LockAction(false)), Rule(),
+            lockButton = Btn("lock", lockTip, () => LockAction(true)),
+            unlockButton = Btn("unlock", unlockTip, () => LockAction(false)), Rule(),
             Btn("list", title.Text!, ToggleData, true, size == 0 ? null : size == 1 ? T("Cạnh", "Edges") : title.Text, Gold));
         var caption = FitRow(info);
         caption.HorizontalAlignment = H.Left;
@@ -280,29 +294,36 @@ sealed class GraphPane : Grid
         var left = FitRow(tip);
         left.HorizontalAlignment = H.Left;
         footer.Child = Ends(left, zoom);
-        if (showPalette)
+    }
+    void RefreshPalette(int size, string counts)
+    {
+        var g = Graph.Model;
+        bool selected = Graph.Count > 0;
+        var tones = Graph.SelectedTones.Distinct().Take(2).ToArray();
+        bool mixed = tones.Length > 1;
+        string? tone = mixed ? null : tones.FirstOrDefault();
+        var key = $"{English}/{size}/{counts}/{tone}/{mixed}/{Graph.Vertex}/{Graph.Edge?.Key}/{g.Directed}";
+        if (paletteKey == key) return;
+        paletteKey = key;
+        var text = !selected ? T("Chọn đỉnh hoặc cạnh", "Select vertices or edges") :
+            Graph.Count > 1 ? counts : Graph.Vertex ?? (Graph.Edge!.A + (g.Directed ? " → " : " — ") + Graph.Edge.B);
+        void ApplyColor(string? value)
         {
-            var text = !selected ? T("Chọn đỉnh hoặc cạnh", "Select vertices or edges") :
-                Graph.Count > 1 ? counts : Graph.Vertex ?? (Graph.Edge!.A + (g.Directed ? " → " : " — ") + Graph.Edge.B);
-            void ApplyColor(string? value)
-            {
-                Graph.Focus();
-                Graph.Colorize(value);
-            }
-            var colors = Row(Swatch(null, selected && !mixed && tone == null, () => ApplyColor(null)),
-                Palette(tone, ApplyColor, async () =>
-                {
-                    if (await Pick((Window)TopLevel.GetTopLevel(this)!, tone) is { } value)
-                        ApplyColor(value);
-                }));
-            colors.IsEnabled = selected;
-            colors.Opacity = selected ? 1 : .55;
-            var label = Strong(text, 12, Gold);
-            label.HorizontalAlignment = H.Center;
-            palette.Child = size < 2 ? Col(label, FitRow(colors)) : FitRow(Row(label, colors));
-            if (!Opened(palette)) Reveal(palette, 6);
+            Graph.Focus();
+            Graph.Colorize(value);
         }
-        else Dismiss(palette);
+        var colors = Row(Swatch(null, selected && !mixed && tone == null, () => ApplyColor(null)),
+            Palette(tone, ApplyColor, async () =>
+            {
+                if (await Pick((Window)TopLevel.GetTopLevel(this)!, tone) is { } value)
+                    ApplyColor(value);
+            }));
+        colors.IsEnabled = selected;
+        colors.Opacity = selected ? 1 : .55;
+        var label = Strong(text, 12, Gold);
+        label.HorizontalAlignment = H.Center;
+        palette.Child = size < 2 ? Col(label, FitRow(colors)) : FitRow(Row(label, colors));
+        if (!Opened(palette)) Reveal(palette, 6);
     }
     public bool KeyEvent(Key key, KeyModifiers mods = 0, bool tabHeld = false)
     {

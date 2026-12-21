@@ -101,7 +101,22 @@ sealed class GraphModel
             }
         }
     }
-    public P Bound(P p) => new(Math.Clamp(p.X, 26, Width - 26), Math.Clamp(p.Y, 26, Height - 26));
+    // The layout size sets the initial camera, not the limits of the workspace.
+    const double Margin = 10000;
+    public P Bound(P p) => new(Math.Clamp(p.X, -Margin, Width + Margin), Math.Clamp(p.Y, -Margin, Height + Margin));
+    public Rect LayoutBounds()
+    {
+        double x = 0, y = 0, right = Width, bottom = Height;
+        foreach (var node in Nodes.Values)
+        {
+            var p = node.Position;
+            x = Math.Min(x, p.X - 32);
+            y = Math.Min(y, p.Y - 32);
+            right = Math.Max(right, p.X + 32);
+            bottom = Math.Max(bottom, p.Y + 32);
+        }
+        return new(x, y, right-x, bottom-y);
+    }
     public void Lock(bool value)
     {
         foreach (var (key, v) in Nodes)
@@ -167,9 +182,12 @@ sealed class GraphModel
         Tree = true;
         return true;
     }
+    Node[] particles = [];
     public double Tick(string? pin)
     {
-        var list = Nodes.Values.ToArray();
+        if (particles.Length != Nodes.Count) particles = new Node[Nodes.Count];
+        var list = particles;
+        Nodes.Values.CopyTo(list, 0);
         for (int i = 0; i < list.Length; i++)
         {
             var a = list[i];
@@ -216,31 +234,50 @@ sealed class GraphModel
 
 readonly record struct LinkCurve(P Start, P C1, P C2, P End, P Label, bool Loop)
 {
-    public static LinkCurve Of(P a, P b, Edge e, bool directed)
+    public static LinkCurve Of(P a, P b, Edge e, bool directed) =>
+        Of(a, b, e.Bend, e.A == e.B ? e.Loop : -1, directed);
+    public static LinkCurve Of(P a, P b, double bend, int loop, bool directed)
     {
-        if (e.A == e.B)
+        if (loop >= 0)
         {
-            int reach = 54 + e.Loop * 18;
+            int reach = 54 + loop * 18;
             return new(a + new P(-15, -15), a + new P(-reach, -reach), a + new P(reach, -reach), a + new P(directed ? 18 : 16, -16),
                 a + new P(0, -(6 * reach + 31) / 8.0), true);
         }
         var d = b - a;
-        var center = (a + b) / 2 + new P(-d.Y, d.X) * (e.Bend / Math.Max(1, Len(d)));
+        var center = (a + b) / 2 + new P(-d.Y, d.X) * (bend / Math.Max(1, Len(d)));
         P Trim(P n, int offset) => n + (center - n) * Math.Min(.9, offset / Math.Max(1, Len(center - n)));
         return new(Trim(a, 22), center, center, Trim(b, directed ? 27 : 22), (a + 2 * center + b) / 4, false);
     }
     public SKPath Path()
     {
         var path = new SKPath();
+        Trace(path);
+        return path;
+    }
+    public void Trace(SKPath path)
+    {
         path.MoveTo(Start.Sk());
         if (Loop)
             path.CubicTo(C1.Sk(), C2.Sk(), End.Sk());
         else
             path.QuadTo(C1.Sk(), End.Sk());
-        return path;
     }
     public bool Hit(P p, double width)
     {
+        // A Bezier curve is contained by its control points.
+        double r = width / 2;
+        if (p.X < Math.Min(Math.Min(Start.X, End.X), Math.Min(C1.X, C2.X)) - r ||
+            p.X > Math.Max(Math.Max(Start.X, End.X), Math.Max(C1.X, C2.X)) + r ||
+            p.Y < Math.Min(Math.Min(Start.Y, End.Y), Math.Min(C1.Y, C2.Y)) - r ||
+            p.Y > Math.Max(Math.Max(Start.Y, End.Y), Math.Max(C1.Y, C2.Y)) + r)
+            return false;
+        if (!Loop && C1 == (Start + End) / 2)
+        {
+            var d = End - Start;
+            double t = Math.Clamp(((p.X-Start.X)*d.X + (p.Y-Start.Y)*d.Y) / Math.Max(1e-12, d.X*d.X + d.Y*d.Y), 0, 1);
+            return Len(p - (Start + d*t)) <= r;
+        }
         using var pen = Ink.Pen(SKColors.White, width);
         using var path = Path();
         using var hit = pen.GetFillPath(path);
