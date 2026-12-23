@@ -4,6 +4,7 @@
 #include <shobjidl.h>
 #include <shlwapi.h>
 #include "Artwork.h"
+#include <string>
 
 namespace {
 using namespace art;
@@ -17,7 +18,8 @@ enum class Page { Options, Working, Success, Failed };
 // the UI thread. A confirmation event starts extraction, a message ends it.
 struct Session {
     wchar_t version[100], logo[1024], path[1024], product[100];
-    bool remove, update, desktop, launch, canceled;
+    wchar_t original[1024];
+    bool remove, update, desktop, launch, canceled, moving, leftovers;
     HANDLE ready, thread;
     HWND window;
 } session{};
@@ -90,9 +92,9 @@ struct Wizard {
         if (options) {
             headline = remove ? L"Gỡ cài đặt OnlyNho?" :
                 session.update ? L"Cài lại OnlyNho" : L"Cài đặt OnlyNho";
-            action = remove ? L"Gỡ cài đặt" : session.update ? L"Cài lại" : L"Cài đặt";
+            action = remove ? L"Gỡ cài đặt" : session.moving ? L"Chuyển và cài" : session.update ? L"Cài lại" : L"Cài đặt";
         } else if (busy) {
-            headline = remove ? L"Đang gỡ OnlyNho" : L"Đang cài đặt OnlyNho";
+            headline = remove ? L"Đang gỡ OnlyNho" : session.moving ? L"Đang chuyển OnlyNho" : L"Đang cài đặt OnlyNho";
         } else if (page == Page::Failed) {
             headline = remove ? L"Chưa thể gỡ OnlyNho" : L"Chưa thể cài đặt";
             action = L"Đóng";
@@ -140,13 +142,16 @@ struct Wizard {
                     if (lstrcmpi(PathFindFileName(dest), session.product))
                         PathAppend(dest, session.product);
                 }
-                if (!fits || (PathFileExists(dest) && !PathIsDirectoryEmpty(dest))) {
+                bool same = fits && !lstrcmpi(session.original, dest);
+                if (fits && !same && session.original[0] && PathIsPrefix(session.original, dest)) {
+                    MessageBox(window, L"Hãy chọn nơi nằm ngoài thư mục cài đặt cũ.", L"OnlyNho", MB_ICONWARNING);
+                } else if (!fits || (!same && PathFileExists(dest) && !PathIsDirectoryEmpty(dest))) {
                     MessageBox(window, fits ? L"Thư mục ứng dụng đã có dữ liệu. Hãy chọn nơi khác." :
                         L"Đường dẫn quá dài. Hãy chọn thư mục gần ổ đĩa hơn.", L"OnlyNho", MB_ICONWARNING);
                 } else {
                     lstrcpy(session.path, dest);
-                    Canvas c(base.dc, scale*samples, face);
-                    drawOptions(c);
+                    session.moving = session.original[0] && !same;
+                    show(Page::Options);
                 }
                 CoTaskMemFree(selected);
             }
@@ -199,12 +204,13 @@ struct Wizard {
         }
         c.text(headline, left-2, 56, content+4, 48, 28, white, true);
         auto info = session.remove ? L"OnlyNho sẽ được gỡ khỏi tài khoản Windows này." :
+            session.moving ? L"OnlyNho sẽ chuyển cả thư mục cũ và các tệp\nbên trong đến vị trí mới. Bản nháp giữ nguyên." :
             session.update ? L"Hãy đóng OnlyNho trước khi cài lại.\nBản nháp của bạn sẽ được giữ nguyên." :
             L"Cài cho tài khoản Windows hiện tại.\nBạn có thể mở OnlyNho từ menu Start.";
         c.text(info, left, 103, content, 44, 15, muted);
         c.box(left, 155, content, 84, 13, card, line);
         c.folder();
-        c.text(L"Thư mục cài đặt", 372, 165, 320, 22, 14, white, true);
+        c.text(session.moving ? L"Thư mục mới" : L"Thư mục cài đặt", 372, 165, 320, 22, 14, white, true);
         c.text(path, 372, 190, 326, 38, 13, muted);
         if (session.remove) {
             c.text(L"Bản nháp và tài liệu đã lưu sẽ được giữ lại.", left, 242, content, 54, 15, mint);
@@ -232,11 +238,13 @@ struct Wizard {
         c.text(headline, left-4, 162, content+8, 48, 26, white, true, true);
         const wchar_t* sub;
         if (busy) {
-            sub = remove ? L"Đang dọn các tệp ứng dụng…" : L"Đang giải nén và cài đặt ứng dụng…";
+            sub = remove ? L"Đang dọn các tệp ứng dụng…" : session.moving ? L"Đang cài đặt và chuyển các tệp sang thư mục mới…" : L"Đang giải nén và cài đặt ứng dụng…";
         } else if (error) {
             sub = L"Hãy đóng OnlyNho, kiểm tra quyền ghi vào thư mục cài đặt rồi thử lại.";
         } else {
             sub = remove ? L"Bản nháp và tài liệu đã lưu vẫn còn trên máy." :
+                session.leftovers ? L"Một số tệp vẫn ở thư mục cũ. Hãy kiểm tra trước khi xóa thư mục đó." :
+                session.moving ? L"Đã chuyển thư mục OnlyNho và các tệp bên trong sang vị trí mới." :
                 session.desktop ? L"Mở OnlyNho từ màn hình nền hoặc menu Start." :
                                   L"Bạn có thể mở OnlyNho từ menu Start.";
         }
@@ -281,7 +289,7 @@ struct Wizard {
             c.text(primary ? action : page == Page::Options ? L"Hủy" : L"Đóng", b.X, b.Y+press,
                    b.Width-(arrow ? 23 : 0), b.Height, 15, primary ? ink : white, true, true);
             if (arrow) {
-                x += (page == Page::Success ? 62 : 48) + hot*3;
+                x += ((page == Page::Success || session.moving) ? 62 : 48) + hot*3;
                 y += press;
                 c.stroke(x-7, y, x+7, y, ink, 2);
                 c.stroke(x+1, y-6, x+7, y, ink, 2);
@@ -422,6 +430,7 @@ struct Wizard {
             PostQuitMessage(0);
             return 0;
         case resultMessage:
+            session.leftovers = wp == 2;
             self->show(wp ? Page::Success : Page::Failed);
             return 0;
         }
@@ -540,7 +549,39 @@ void join() {
     }
     CloseHandle(session.ready);
 }
+// Move only children of the registered product folder. Never merge existing
+// folders or follow junctions. A failed move leaves the source in place.
+void moveContents(const std::wstring& from, const std::wstring& to, bool root) {
+    if (from.size() >= MAX_PATH-3 || to.size() >= MAX_PATH-3 ||
+        (GetFileAttributes(from.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        (GetFileAttributes(to.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT)) return;
+    WIN32_FIND_DATA data{};
+    HANDLE search = FindFirstFile((from + L"\\*").c_str(), &data);
+    if (search == INVALID_HANDLE_VALUE) return;
+    do {
+        auto name = data.cFileName;
+        if (!lstrcmp(name, L".") || !lstrcmp(name, L"..") ||
+            (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+        if (root && (!lstrcmpi(name, L"OnlyNho.exe") || !lstrcmpi(name, L"Uninstall.exe"))) continue;
+        auto src = from + L"\\" + name, dst = to + L"\\" + name;
+        if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (MoveFile(src.c_str(), dst.c_str())) continue;
+            if ((GetLastError() == ERROR_NOT_SAME_DEVICE || !PathIsSameRoot(src.c_str(), dst.c_str())) &&
+                CreateDirectory(dst.c_str(), nullptr)) {
+                moveContents(src, dst, false);
+                RemoveDirectory(src.c_str());
+            }
+        } else {
+            MoveFileEx(src.c_str(), dst.c_str(), MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH);
+        }
+    } while (FindNextFile(search, &data));
+    FindClose(search);
+}
 } // namespace
+
+extern "C" __declspec(dllexport) void Relocate(HWND, int, wchar_t*, void*, void*) {
+    if (session.moving) moveContents(session.original, session.path, true);
+}
 
 // Unicode NSIS plug-in ABI. $0 is the command/result, $1..$4 are the
 // version, icon path, installation directory and desktop shortcut choice.
@@ -551,6 +592,8 @@ extern "C" __declspec(dllexport) void Begin(HWND, int n, wchar_t* vars, void*, v
     lstrcpyn(session.logo, vars+n*2, 1024);
     lstrcpyn(session.path, vars+n*3, 1024);
     lstrcpyn(session.product, vars+n*5, 100);
+    lstrcpyn(session.original, vars+n*6, 1024);
+    if (lstrcmpi(PathFindFileName(session.original), session.product)) session.original[0] = 0;
     session.desktop = vars[n*4] == L'1';
     session.ready = CreateEvent(nullptr, TRUE, FALSE, nullptr);
     if (!session.ready) return;
@@ -567,7 +610,7 @@ extern "C" __declspec(dllexport) void Begin(HWND, int n, wchar_t* vars, void*, v
 }
 
 extern "C" __declspec(dllexport) void Finish(HWND, int, wchar_t* vars, void*, void*) {
-    PostMessage(session.window, resultMessage, !lstrcmp(vars, L"done"), 0);
+    PostMessage(session.window, resultMessage, !lstrcmp(vars, L"partial") ? 2 : !lstrcmp(vars, L"done"), 0);
     join();
     lstrcpy(vars, session.launch ? L"launch" : L"close");
 }

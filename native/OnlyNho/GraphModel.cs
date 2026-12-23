@@ -2,9 +2,9 @@ using System.Text.RegularExpressions;
 
 namespace OnlyNho;
 
-sealed record Node(string Label, P Position, bool Locked = false, string? Tone = null)
+readonly record struct Node(string Label, P Position, bool Locked = false, string? Tone = null)
 {
-    [JsonIgnore] public P Velocity;
+    [JsonIgnore] public P Velocity { get; init; }
 }
 sealed record Edge(string A, string B, string Weight = "", string? Tone = null)
 {
@@ -12,7 +12,7 @@ sealed record Edge(string A, string B, string Weight = "", string? Tone = null)
     [JsonIgnore] public double Bend;
     [JsonIgnore] public int Loop;
 }
-enum GraphMode { Move, Vertex, Edge, Delete }
+enum GraphMode { Move, Vertex, Edge, Delete, Pointer }
 sealed record GraphState(Node[] Nodes, Edge[] Edges, bool Directed, string? Draft, string Root, bool Tree, View View,
     double Width, double Height, GraphMode Mode, bool ShowData);
 
@@ -83,7 +83,7 @@ sealed class GraphModel
         {
             double angle = -Math.PI / 2 + index++ * Math.Tau / nodes.Count;
             double r = nodes.Count == 1 ? 0 : Math.Min(157, 48 + nodes.Count * 12);
-            next[id] = Nodes.GetValueOrDefault(id) ?? new Node(id, new P(380 + Math.Cos(angle) * r * 1.35, 240 + Math.Sin(angle) * r), Reduced);
+            next[id] = Nodes.TryGetValue(id, out var existing) ? existing : new Node(id, new P(380 + Math.Cos(angle) * r * 1.35, 240 + Math.Sin(angle) * r), Reduced);
         }
         Nodes = next;
         Group();
@@ -91,6 +91,7 @@ sealed class GraphModel
     }
     public void Group()
     {
+        IndexEdges();
         foreach (var pair in Edges.GroupBy(e => string.CompareOrdinal(e.A, e.B) <= 0 ? (e.A, e.B) : (e.B, e.A)))
         {
             int n = pair.Count(), i = 0;
@@ -182,52 +183,107 @@ sealed class GraphModel
         Tree = true;
         return true;
     }
+    // Node order stays fixed between topology edits. Reuse endpoint indices in
+    // both the solver and the render snapshot, even when labels are long.
     Node[] particles = [];
-    public double Tick(string? pin)
+    (int A, int B)[] endpoints = [];
+    public ReadOnlySpan<(int A, int B)> Endpoints
     {
-        if (particles.Length != Nodes.Count) particles = new Node[Nodes.Count];
+        get
+        {
+            if (particles.Length != Nodes.Count || endpoints.Length != Edges.Count)
+                IndexEdges();
+            return endpoints;
+        }
+    }
+    void IndexEdges()
+    {
+        var index = new Dictionary<string,int>(Nodes.Count);
+        foreach (var id in Nodes.Keys) index.Add(id, index.Count);
+        particles = new Node[Nodes.Count];
+        endpoints = new (int, int)[Edges.Count];
+        for (int i = 0; i < Edges.Count; i++)
+            endpoints[i] = (index[Edges[i].A], index[Edges[i].B]);
+    }
+
+    // dt is in 60 Hz frames. The pin is already at the cursor. Interpolate its
+    // path for the solver only, so a late frame cannot teleport it through a node.
+    public double Tick(string? pin, double dt = 1, P dragDelta = default)
+    {
+        if (dt <= 0 || Nodes.Count == 0) return 0;
+        var links = Endpoints;
         var list = particles;
         Nodes.Values.CopyTo(list, 0);
+        int held = -1;
         for (int i = 0; i < list.Length; i++)
+            if (list[i].Label == pin) { held = i; break; }
+        P target = held < 0 ? default : list[held].Position;
+        int steps = Math.Clamp((int)Math.Ceiling(dt * (held < 0 ? 1 : 2) - .01), 1, 4);
+        double step = dt / steps;
+        double damping = held < 0 ? .79 : .72;
+        double decay = Math.Pow(damping, step);
+        double impulse = damping * (1 - decay) / (1 - damping);
+        // Transmit a bounded part of the cursor velocity to immediate neighbors.
+        // The coupling vanishes at rest, leaving the equilibrium distances alone.
+        var drive = dragDelta * ((1 - decay) / Math.Max(dt, Len(dragDelta) / 16));
+        var center = new P(Width / 2, Height / 2);
+        Span<P> velocity = stackalloc P[list.Length];
+        Span<P> coupling = stackalloc P[list.Length];
+        double movement = 0;
+        for (int s = 1; s <= steps; s++)
         {
-            var a = list[i];
-            for (int j = i + 1; j < list.Length; j++)
+            if (held >= 0)
+                list[held] = list[held] with { Position = target - dragDelta * ((steps - s) / (double)steps) };
+            coupling.Clear();
+            for (int i = 0; i < list.Length; i++)
+                velocity[i] = list[i].Velocity * decay;
+            for (int i = 0; i < list.Length; i++)
             {
-                var b = list[j];
-                if (a.Locked && b.Locked)
-                    continue;
-                var d = b.Position - a.Position;
-                if (d == default)
-                    d = new P(.1, .1);
-                double l = Len(d);
-                var f = d * ((3600 / (l * l + 380) + Math.Max(0, 53 - l) * .15) / l);
-                a.Velocity -= f;
-                b.Velocity += f;
+                ref readonly var a = ref list[i];
+                var v = velocity[i];
+                for (int j = i + 1; j < list.Length; j++)
+                {
+                    ref readonly var b = ref list[j];
+                    if (a.Locked && b.Locked) continue;
+                    var d = b.Position - a.Position;
+                    if (d == default) d = new P(.1, .1);
+                    double r2 = d.X*d.X + d.Y*d.Y;
+                    double l = Math.Sqrt(r2);
+                    var f = d * (impulse * (3600 / (r2 + 380) + Math.Max(0, 53 - l) * .15) / l);
+                    v -= f;
+                    velocity[j] += f;
+                }
+                velocity[i] = v;
+            }
+            foreach (var (a, b) in links)
+            {
+                if (a == b) continue;
+                var d = list[b].Position - list[a].Position;
+                double l = Math.Max(1, Len(d));
+                var f = d * (impulse * (l - 130) * .018 / l);
+                velocity[a] += f;
+                velocity[b] -= f;
+                if (a == held || b == held)
+                {
+                    // Stronger along the edge than across it. Assign once per
+                    // neighbor, even for parallel and opposite directed edges.
+                    double along = (drive.X*d.X + drive.Y*d.Y) / (l*l);
+                    coupling[a == held ? b : a] = drive * .20 + d * (.52 * along);
+                }
+            }
+            for (int i = 0; i < list.Length; i++)
+            {
+                ref var node = ref list[i];
+                if (node.Locked || i == held)
+                { node = node with { Velocity = default }; continue; }
+                var v = velocity[i] + coupling[i] + (center - node.Position) * (.003 * impulse);
+                v = new P(Math.Clamp(v.X, -14, 14), Math.Clamp(v.Y, -14, 14));
+                var p = Bound(node.Position + v * step);
+                movement = Math.Max(movement, Len(p - node.Position) / step);
+                node = node with { Position = p, Velocity = v };
             }
         }
-        foreach (var edge in Edges)
-        {
-            if (edge.A == edge.B)
-                continue;
-            var a = Nodes[edge.A];
-            var b = Nodes[edge.B];
-            var d = b.Position - a.Position;
-            double l = Math.Max(1, Len(d));
-            var f = d * ((l - 130) * .018 / l);
-            a.Velocity += f;
-            b.Velocity -= f;
-        }
-        double movement = 0;
-        foreach (var node in list)
-        {
-            if (node.Locked || node.Label == pin)
-            { node.Velocity = default; continue; }
-            var v = (node.Velocity + (new P(Width / 2, Height / 2) - node.Position) * .003) * .79;
-            var velocity = new P(Math.Clamp(v.X, -14, 14), Math.Clamp(v.Y, -14, 14));
-            var p = Bound(node.Position + velocity);
-            movement = Math.Max(movement, Len(p - node.Position));
-            Nodes[node.Label] = node with { Position = p, Velocity = velocity };
-        }
+        foreach (var node in list) Nodes[node.Label] = node;
         return movement;
     }
 }

@@ -10,7 +10,7 @@ SetCompressorDictSize 16
 !include "LogicLib.nsh"
 !addplugindir /amd64-unicode "..\artifacts\installer"
 
-!define VERSION "3.1.0"
+!define VERSION "3.1.1"
 !ifdef PREVIEW
   !define PRODUCT "OnlyNho Graph Preview"
   !define BADGE "${VERSION}  ·  Bản thử nghiệm"
@@ -45,6 +45,7 @@ LoadLanguageFile "${NSISDIR}\Contrib\Language files\Vietnamese.nlf"
 Var Interactive
 Var DesktopLink
 Var PreviousDir
+Var Leftovers
 
 ; NSIS owns all file/registry operations. The UI waits for explicit confirmation
 ; before the section starts. /S skips the plug-in and keeps existing shortcuts.
@@ -57,6 +58,7 @@ Var PreviousDir
     StrCpy $3 "$INSTDIR"
     StrCpy $4 "$DesktopLink"
     StrCpy $5 "${PRODUCT}"
+    StrCpy $6 "$PreviousDir"
     OnlyNhoUI::Begin /NOUNLOAD
     ${If} $0 == "cancel"
       SetErrorLevel 1
@@ -113,6 +115,9 @@ FunctionEnd
   Function ${callback}Success
     ${If} $Interactive == 1
       StrCpy $0 "done"
+      ${If} $Leftovers == 1
+        StrCpy $0 "partial"
+      ${EndIf}
       OnlyNhoUI::Finish
       !if "${prefix}" == ""
         ${If} $0 == "launch"
@@ -135,6 +140,13 @@ Section "OnlyNho" SEC_APP
   SetOutPath "$INSTDIR"
   IfErrors 0 +2
     Abort
+  ${If} $PreviousDir != ""
+  ${AndIf} $PreviousDir != "$INSTDIR"
+    IfFileExists "$INSTDIR\OnlyNho.exe" 0 +2
+      Abort
+    IfFileExists "$INSTDIR\Uninstall.exe" 0 +2
+      Abort
+  ${EndIf}
   SetOverwrite try
   File /oname=OnlyNho.exe "${APP}"
   IfErrors 0 +2
@@ -174,9 +186,16 @@ Section "OnlyNho" SEC_APP
   ; Retire only the registered installation after the new copy succeeds.
   ${If} $PreviousDir != ""
   ${AndIf} $PreviousDir != "$INSTDIR"
+    ${If} $Interactive == 1
+      OnlyNhoUI::Relocate /NOUNLOAD
+    ${EndIf}
     Delete "$PreviousDir\Uninstall.exe"
     Delete "$PreviousDir\OnlyNho.exe"
+    ClearErrors
     RMDir "$PreviousDir"
+    ${If} ${Errors}
+      StrCpy $Leftovers 1
+    ${EndIf}
   ${EndIf}
 SectionEnd
 

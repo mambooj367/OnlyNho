@@ -678,7 +678,8 @@ sealed class Board : Surface
             {
                 // Keep the outside edge aligned with the round stroke cap.
                 float r = (float)(width * view.Scale / 2);
-                pen.Color = SKColors.White;
+                var tipColor = Tones.Get(color);
+                pen.Color = tipColor;
                 if (r <= 1)
                 {
                     pen.Style = SKPaintStyle.Fill;
@@ -691,7 +692,9 @@ sealed class Board : Surface
                     c.DrawCircle(point.Sk(), r - .5f, pen);
                     if (r > 2)
                     {
-                        pen.Color = SKColors.Black.WithAlpha(190);
+                        // Preserve contrast for dark custom inks on the board.
+                        bool dark = tipColor.Red * 299 + tipColor.Green * 587 + tipColor.Blue * 114 < 110000;
+                        pen.Color = (dark ? SKColors.White : SKColors.Black).WithAlpha(190);
                         pen.StrokeWidth = Math.Min(1, r - 2);
                         c.DrawCircle(point.Sk(), r - 1 - pen.StrokeWidth / 2, pen);
                     }

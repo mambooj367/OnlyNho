@@ -3,6 +3,9 @@ namespace OnlyNho;
 static class MathSymbols
 {
     public const string Font = "avares://OnlyNho/Assets/Fonts#DejaVu Sans";
+    // Keep the serialized font names compatible with Windows boards.
+    public static readonly string[] FontLabels = OperatingSystem.IsLinux()
+        ? ["Inter", "Sans", "Serif", "Mono"] : Document.Fonts;
     static readonly FontFamily Family = new(Font);
     // Cache the composite families so typing never creates a new font collection.
     static readonly Dictionary<string, FontFamily> editorFonts = Document.Fonts.ToDictionary(name => name, name =>
@@ -10,10 +13,13 @@ static class MathSymbols
         string primary = name switch
         {
             "Inter" => "avares://Avalonia.Fonts.Inter/Assets#Inter",
+            "Consolas" when OperatingSystem.IsLinux() => "avares://OnlyNho/Assets/Fonts#DejaVu Sans Mono",
+            "Georgia" when OperatingSystem.IsLinux() => "avares://OnlyNho/Assets/Fonts#DejaVu Serif",
+            "Arial" when OperatingSystem.IsLinux() => Font,
             "Consolas" when !OperatingSystem.IsWindows() => "DejaVu Sans Mono",
             _ => name
         };
-        return new FontFamily(primary + ", " + Font);
+        return primary == Font ? Family : new FontFamily(primary + ", " + Font);
     });
     public static FontFamily EditorFont(string? name) => editorFonts[name ?? "Inter"];
 

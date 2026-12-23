@@ -109,7 +109,7 @@ void ClickControl(Control c)
 }
 Button Find(string name) => w.GetVisualDescendants().OfType<Button>().First(x => x.IsEffectivelyVisible && ToolTip.GetTip(x)?.ToString()?.StartsWith(name) == true);
 Check(w.Title == "OnlyNho" && typeof(Studio).Assembly.GetName().Name == "OnlyNho", "OnlyNho window and assembly");
-Check(typeof(Studio).Assembly.GetName().Version == new Version(3, 1, 0, 0), "OnlyNho 3.1.0 assembly version");
+Check(typeof(Studio).Assembly.GetName().Version == new Version(3, 1, 1, 0), "OnlyNho 3.1.1 assembly version");
 var b = w.Pad.Board;
 var graph = w.Network.Graph;
 P BoardPoint(P p) => b.TranslatePoint(p, w)!.Value;
@@ -123,7 +123,7 @@ int TipDiameter()
     using var bitmap = new SKBitmap(400, 300);
     using var canvas = new SKCanvas(bitmap);
     b.Snapshot()(canvas);
-    var bright = Enumerable.Range(280, 80).Where(x => bitmap.GetPixel(x, 240).Red > 120).ToArray();
+    var bright = Enumerable.Range(280, 80).Where(x => bitmap.GetPixel(x, 240).Blue > 120).ToArray();
     return bright.Length == 0 ? 0 : bright[^1] - bright[0] + 1;
 }
 Check(TipDiameter() == 4, "Default pen cursor matches stroke diameter");
@@ -131,6 +131,26 @@ b.ResizeTool(6);
 Check(TipDiameter() == 10, "Stationary pen cursor follows width");
 b.SetView(new(0, 0, 2));
 Check(TipDiameter() == 20, "Pen cursor follows zoom");
+foreach (var tone in new[] { "grandmaster", "pupil", "#2345ed", "#101010" })
+{
+    b.Colorize(tone);
+    var ink = Tones.Get(tone);
+    foreach (var background in new[] { SKColors.White, SKColors.Black })
+    {
+        using var bitmap = new SKBitmap(400, 300);
+        using var canvas = new SKCanvas(bitmap);
+        // At 2x zoom this stroke covers the entire cursor.
+        b.History.Load([new Item { Kind = "ink", Width = 20, Color = background == SKColors.White ? "#ffffff" : "#000000",
+            Points = [new(140, 120), new(180, 120)] }]);
+        b.Snapshot()(canvas);
+        var rim = bitmap.GetPixel(329, 240);
+        Check(Math.Abs(rim.Red - ink.Red) + Math.Abs(rim.Green - ink.Green) + Math.Abs(rim.Blue - ink.Blue) < 100,
+            $"Pen cursor follows {tone} on {background}");
+        Check(bitmap.GetPixel(320, 240) == background, "Pen ring stays hollow");
+    }
+}
+b.History.Load([]);
+b.Colorize("expert");
 b.Choose(Tool.Line);
 Check(TipDiameter() == 0 && b.Items.Length == 0, "Pen overlay disappears on tool switch without drawing");
 b.SetView(View.Default);
@@ -802,6 +822,64 @@ using (var surface = new SKCanvas(bitmap))
     for (int i = 0; i < 5; i++) b.Replay(true);
     Check(b.Items == modified, "Redo all dense eraser gestures");
     b.Choose(Tool.Pen);
+    var physicsPair = new GraphModel();
+    physicsPair.Parse("1 2");
+    physicsPair.Lock(false);
+    var anchor = physicsPair.Nodes["1"].Position;
+    var free = physicsPair.Nodes["2"].Position;
+    physicsPair.Tick("1", .5);
+    var halfway = physicsPair.Nodes["2"].Position;
+    physicsPair.Tick("1", .5);
+    Check(physicsPair.Nodes["1"].Position == anchor && halfway != free && physicsPair.Nodes["2"].Position != halfway,
+        "Pinned graph moves neighbors on each 120 Hz frame");
+    GraphModel Pair(string edges = "1 2")
+    {
+        var model = new GraphModel();
+        model.Parse(edges);
+        model.Nodes["1"] = new Node("1", new P(315, 240));
+        model.Nodes["2"] = new Node("2", new P(445, 240));
+        return model;
+    }
+    void Pull(GraphModel model, P delta, double dt)
+    {
+        var before = model.Nodes["1"];
+        model.Nodes["1"] = before with { Position = before.Position + delta };
+        model.Tick("1", dt, delta);
+        if (model.Nodes["1"].Position != before.Position + delta)
+            throw new Exception("Solver shifted pinned vertex");
+    }
+    var pulled = Pair();
+    Pull(pulled, new P(8, 0), 1);
+    Check(pulled.Nodes["2"].Position.X > 446, "Adjacent vertex follows within the first drag frame");
+    var parallel = Pair("1 2\n2 1\n2 1\n1 1");
+    Pull(parallel, new P(8, 0), 1);
+    Check(Math.Abs(parallel.Nodes["2"].Position.X - pulled.Nodes["2"].Position.X) < .5,
+        "Parallel and reversed edges do not multiply drag velocity");
+    var lockedPair = Pair();
+    lockedPair.Lock(true);
+    Pull(lockedPair, new P(-10, 20), .5);
+    Check(lockedPair.Nodes["2"].Position == new P(445, 240) && lockedPair.Nodes["2"].Velocity == default,
+        "Locked neighbor ignores drag and velocity");
+    var separate = Pair("1\n2");
+    Pull(separate, new P(0, 8), 1);
+    Check(Math.Abs(separate.Nodes["2"].Position.Y - 240) < .1, "Unconnected vertices receive no drag coupling");
+    P MoveAt(double dt)
+    {
+        var pair = Pair();
+        for (double time = 0; time < 12; time += dt) Pull(pair, new P(-4, 1) * dt, dt);
+        return pair.Nodes["2"].Position;
+    }
+    Check(Len(MoveAt(1) - MoveAt(.5)) < .01 && Len(MoveAt(2) - MoveAt(.5)) < .01,
+        "Neighbor response is consistent at 30, 60 and 120 Hz");
+    var jump = Pair();
+    Pull(jump, new P(130, 0), .25);
+    Check(Len(jump.Nodes["2"].Position - new P(445,240)) < 5, "Crossing a vertex caps the transmitted impulse");
+    for (int i = 0; i < 520; ++i) jump.Tick(null);
+    Check(jump.Tick(null) < .15, "Overlapping vertices settle after release");
+    var rewired = Pair();
+    rewired.Parse("2 2\n1");
+    Pull(rewired, new P(0, 8), 1);
+    Check(Math.Abs(rewired.Nodes["2"].Position.Y - 240) < .1, "Changing links at the same edge count rebuilds endpoints");
     var heavy = new GraphModel();
     Check(heavy.Parse(string.Join("\n", Enumerable.Range(0, 400).Select(i => $"{i % 100} {(i * 3 + i / 100 + 1) % 100}"))), "Graph 100 nodes/400 edges");
     TimeFrames("100 vertices 400 edges physics", 160, i => heavy.Tick(null));
@@ -1069,6 +1147,48 @@ Pump();
     graph.Focus();
     Pump();
     var model = graph.Model;
+    var oldView = graph.View;
+    var wheelAt = GraphPoint(graph.Actual.Screen(new P(245, 230)));
+    w.MouseWheel(wheelAt, new Vector(0, 1), RawInputModifiers.Shift);
+    Pump();
+    Check(w.Network.Previewing && graph.Mode == GraphMode.Move && graph.View == oldView, "Graph Shift wheel previews without zoom");
+    Shot("graph-quick");
+    KeyTap(Key.LeftShift);
+    Check(!w.Network.Previewing && graph.Mode == GraphMode.Pointer, "Shift release selects graph pointer");
+    w.MouseWheel(wheelAt, new Vector(0, -1), RawInputModifiers.Shift);
+    KeyTap(Key.Escape);
+    KeyTap(Key.LeftShift);
+    Check(!w.Network.Previewing && graph.Mode == GraphMode.Pointer, "Escape cancels graph tool preview");
+    P At(double x, double y) => GraphPoint(graph.Actual.Screen(new P(x, y)));
+    var fromBox = At(485, 213);
+    var endBox = At(110, 102);
+    w.MouseDown(fromBox, MouseButton.Left);
+    w.MouseMove(endBox, LeftMouseButton);
+    Pump();
+    Shot("graph-pointer");
+    w.MouseUp(endBox, MouseButton.Left);
+    Pump();
+    Check(graph.VertexCount == 2 && graph.EdgeCount == 2 && graph.View == oldView,
+        "Reverse marquee selects both parallel edges and vertices");
+    Mouse(At(105, 285), At(200, 390), RawInputModifiers.Control);
+    Check(graph.VertexCount == 3 && graph.EdgeCount == 3, "Ctrl marquee adds vertex and loop");
+    w.MouseDown(fromBox, MouseButton.Left);
+    w.MouseMove(endBox, LeftMouseButton);
+    KeyTap(Key.Escape);
+    w.MouseUp(endBox, MouseButton.Left);
+    Check(graph.Count == 6, "Escape during marquee preserves selection");
+    Mouse(wheelAt, wheelAt + new P(41, 22), 0, MouseButton.Middle);
+    Until(() => Len(At(245,230) - wheelAt - new P(41,22)) < .01);
+    Check(graph.Count == 6 && Len(At(245,230) - wheelAt - new P(41,22)) < .01, "Middle pan preserves marquee selection");
+    graph.SetView(oldView);
+    Mouse(wheelAt, wheelAt);
+    Check(graph.Count == 0, "Pointer click on background deselects");
+    graph.Choose(GraphMode.Move);
+    Pump();
+    Mouse(fromBox, endBox);
+    Check(graph.VertexCount == 2 && graph.EdgeCount == 2 && graph.SavedView == oldView,
+        "Move tool selects on background without panning");
+    Mouse(wheelAt, wheelAt);
     void TogglePoint(P world)
     {
         var screen = GraphPoint(graph.Actual.Screen(world));
@@ -1121,6 +1241,7 @@ Pump();
     list.Focus();
     KeyTap(Key.A, RawInputModifiers.Control);
     Check(graph.Count == 0 && list.SelectedText.Length > 0, "Ctrl A stays in the edge list editor");
+    graph.Choose(GraphMode.Pointer);
     var original = model.Nodes["a"].Position;
     var samples = new List<P>();
     bool tracking = true;
@@ -1171,7 +1292,8 @@ Pump();
     var beforeDrag = graph.Actual.Screen(new P(0, 0));
     Mouse(emptyArea, emptyArea + new P(80, 10));
     Until(() => graph.View == graph.SavedView);
-    Check(Len(graph.Actual.Screen(new P(0, 0)) - beforeDrag - new P(80, 10)) < .001, "Left drag pans graph to its exact destination");
+    Check(graph.Mode == GraphMode.Pointer && graph.Actual.Screen(new P(0, 0)) == beforeDrag,
+        "Tree layout retains pointer and left drag keeps the view fixed");
     graph.Add(new P(-2700, 1600));
     graph.Add(new P(4500, -3200));
     var far = model.Nodes[graph.Vertex!].Position;
@@ -1215,7 +1337,24 @@ Check(g.Edges[^1].Tone == "grandmaster", "Edge color");
 KeyTap(Key.Delete);
 Check(g.Edges.Count == 10, "Delete single edge");
 ClickControl(Find("Di chuyển"));
-Mouse(NodePoint("8"), target + new P(37, 35));
+var dragStart = NodePoint("8");
+w.MouseDown(dragStart, MouseButton.Left);
+w.MouseMove(dragStart + new P(1, 1), LeftMouseButton);
+var queuedFrame = graph.Snapshot();
+for (int i = 2; i <= 25; i++)
+    w.MouseMove(dragStart + new P(i, i), LeftMouseButton);
+Check(Len(NodePoint("8") - dragStart - new P(25, 25)) < .001,
+    "Pinned node uses latest input before the next simulation tick");
+{
+    using var frame = new SKBitmap((int)graph.Bounds.Width, (int)graph.Bounds.Height);
+    using var canvas = new SKCanvas(frame);
+    queuedFrame(canvas);
+    var inside = graph.Actual.Screen(g.Nodes["8"].Position + new P(14, 6));
+    Check(frame.GetPixel((int)inside.X, (int)inside.Y) == SKColor.Parse(Gold),
+        "A queued graph frame draws the newest position of the grabbed node");
+}
+w.MouseUp(target + new P(37, 35), MouseButton.Left);
+Pump();
 Check(Len(NodePoint("8") - target - new P(37, 35)) < 1, "Drag vertex");
 KeyTap(Key.L);
 Check(!g.Nodes["8"].Locked, "Unlock with L");
@@ -1324,6 +1463,21 @@ b.Refresh();
 Pump();
 ClickControl(Find("Phím tắt"));
 Shot("shortcuts");
+bool MenuTitle(string title) => w.GetVisualDescendants().OfType<TextBlock>()
+    .Any(t => t.IsEffectivelyVisible && t.Text == title);
+ClickControl(Find("Phím tắt"));
+Until(() => !MenuTitle("Phím tắt"));
+Check(!MenuTitle("Phím tắt"), "Second shortcuts click closes the panel");
+ClickControl(Find("Cài đặt"));
+Check(MenuTitle("Cài đặt"), "Settings button opens the panel");
+ClickControl(Find("Cài đặt"));
+Until(() => !MenuTitle("Cài đặt"));
+Check(!MenuTitle("Cài đặt"), "Second settings click closes the panel");
+ClickControl(Find("Phím tắt"));
+ClickControl(Find("Cài đặt"));
+Check(MenuTitle("Cài đặt") && !MenuTitle("Phím tắt"), "Switch shortcuts to settings in one click");
+ClickControl(Find("Phím tắt"));
+Check(MenuTitle("Phím tắt") && !MenuTitle("Cài đặt"), "Switch settings to shortcuts in one click");
 KeyTap(Key.Escape);
 ClickControl(Find("Cài đặt"));
 Shot("settings");
@@ -1408,6 +1562,7 @@ ClickControl(Find("ₓ    "));
 Check(b.Editing?.Text == "Aₓ", "Math symbols in a narrow English split pane");
 KeyTap(Key.Enter, RawInputModifiers.Control);
 Check(b.Only?.Text == "Aₓ", "Compact panel closes on commit");
+if (OperatingSystem.IsLinux()) LinuxChecks.Run(Check);
 w.Close();
 Pump();
 Console.WriteLine($"PASS {passed} native checks");

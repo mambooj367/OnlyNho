@@ -1,5 +1,8 @@
 namespace OnlyNho;
 
+readonly record struct GraphVertex(string Label, string? Tone, bool Locked, P Position, bool Active);
+readonly record struct GraphConnection(int A, int B, double Bend, int Loop, string? Tone, string Weight, bool Active);
+
 readonly record struct GraphLink(P Start, P End, double Bend, int Loop, string? Tone, string Weight, bool Active)
 {
     public bool Plain => !Active && Tone == null && Weight.Length == 0;
@@ -16,6 +19,32 @@ sealed class GraphLayer
     View camera;
     static readonly SKColor GoldColor = SKColor.Parse(Gold);
     const int Pad = 160;
+
+    // Text shaping and measuring depend on the label, not on the positions.
+    // Reuse device-independent glyphs while the layout moves or zooms.
+    internal readonly record struct Label(SKTextBlob Blob, float HalfWidth, float Size);
+    readonly Dictionary<string,Label> names = [], weights = [];
+    internal Label GetLabel(string value, bool vertex)
+    {
+        var cache = vertex ? names : weights;
+        if (cache.TryGetValue(value, out var label)) return label;
+        // Bound native memory even when editing a stream of different graphs.
+        if (cache.Count >= (vertex ? 200 : 800))
+        {
+            foreach (var entry in cache.Values) entry.Blob.Dispose();
+            cache.Clear();
+        }
+        using var paint = new SKPaint { Typeface = Ink.InterBold.Value, IsAntialias = true,
+            TextSize = vertex ? 16 : 13, SubpixelText = true };
+        var width = paint.MeasureText(value);
+        if (vertex && value.Length > 2 && width > 35)
+        {
+            paint.TextSize *= 35 / width;
+            width = paint.MeasureText(value);
+        }
+        using var font = paint.ToFont();
+        return cache[value] = new Label(SKTextBlob.Create(value, font), width * .5f, paint.TextSize);
+    }
 
     void Clear()
     {
@@ -50,6 +79,24 @@ sealed class GraphLayer
         moving = new bool[links.Length];
         for (int i = 0; i < links.Length; ++i) moving[i] = links[i] != previous[i];
         return true;
+    }
+
+    // Only the render thread expands topology into line endpoints. Reuse its
+    // buffers without overwriting the previous frame or the cached bitmap's key.
+    GraphLink[] spare = [];
+    public void Paint(SKCanvas c, Size size, View v, GraphVertex[] nodes, GraphConnection[] links, bool arrows, bool zooming)
+    {
+        if (spare.Length != links.Length) spare = new GraphLink[links.Length];
+        bool changed = previous.Length != links.Length;
+        for (int i = 0; i < links.Length; i++)
+        {
+            ref readonly var e = ref links[i];
+            spare[i] = new GraphLink(nodes[e.A].Position, nodes[e.B].Position, e.Bend, e.Loop, e.Tone, e.Weight, e.Active);
+            changed = changed || spare[i] != previous[i];
+        }
+        var old = previous;
+        Paint(c, size, v, changed ? spare : previous, arrows, zooming);
+        if (changed) spare = old == cached ? [] : old;
     }
 
     public void Paint(SKCanvas c, Size size, View v, GraphLink[] links, bool arrows, bool zooming)
@@ -99,7 +146,8 @@ sealed class GraphLayer
         if (moving != null) Draw(c, v, links, arrows, moving, true);
     }
 
-    static void Draw(SKCanvas c, View v, GraphLink[] links, bool directed, bool[]? moving, bool dynamicPass)
+    SKPoint[] segments = [];
+    void Draw(SKCanvas c, View v, GraphLink[] links, bool directed, bool[]? moving, bool dynamicPass)
     {
         if (links.Length == 0) return;
         c.Save();
@@ -107,17 +155,41 @@ sealed class GraphLayer
         c.Scale((float)v.Scale);
         using var pen = Ink.Pen(SKColors.White, 2);
         using var fill = new SKPaint { IsAntialias = true };
-        using var text = new SKPaint { Typeface = Ink.InterBold.Value, IsAntialias = true,
-            TextAlign = SKTextAlign.Center, TextSize = 13, SubpixelText = true };
+        using var text = new SKPaint { IsAntialias = true, Color = GoldColor };
         using var path = new SKPath();
         using var arrow = new SKPath();
         using var halo = Ink.Pen(GoldColor.WithAlpha(72), 9);
         var normal = new SKColor(128, 156, 185);
         var active = GoldColor;
+        bool batch = !directed && moving == null && links.Length >= 32 && Array.TrueForAll(links, static e => e.Plain);
+        if (batch)
+        {
+            // Batch plain lines in one Skia call. Trim the ends underneath the node outlines.
+            int count = 0;
+            foreach (ref readonly var link in links.AsSpan())
+                if (link.Loop < 0 && link.Bend == 0) count += 2;
+            if (segments.Length != count) segments = new SKPoint[count];
+            int k = 0;
+            for (int i = 0; i < links.Length; i++)
+            {
+                ref readonly var e = ref links[i];
+                if (e.Loop >= 0 || e.Bend != 0) continue;
+                var d = e.End - e.Start;
+                var trim = d * Math.Min(.45, 21 / Math.Max(1, Len(d)));
+                segments[k++] = (e.Start + trim).Sk();
+                segments[k++] = (e.End - trim).Sk();
+            }
+            pen.StrokeWidth = 1.8f;
+            pen.StrokeCap = SKStrokeCap.Butt;
+            pen.Color = normal;
+            if (count > 0) c.DrawPoints(SKPointMode.Lines, segments, pen);
+            pen.StrokeCap = SKStrokeCap.Round;
+        }
         for (int i = 0; i < links.Length; i++)
         {
             if (moving != null && moving[i] != dynamicPass) continue;
             ref readonly var link = ref links[i];
+            if (batch && link.Loop < 0 && link.Bend == 0) continue;
             var shape = LinkCurve.Of(link.Start, link.End, link.Bend, link.Loop, directed);
             pen.Color = link.Tone != null ? Tones.Get(link.Tone) : link.Active ? active : normal;
             pen.StrokeWidth = link.Active ? 3.4f : 1.8f;
@@ -148,13 +220,13 @@ sealed class GraphLayer
             }
             if (link.Weight != "")
             {
-                float half = text.MeasureText(link.Weight) / 2 + 7;
+                var label = GetLabel(link.Weight, false);
+                float half = label.HalfWidth + 7;
                 var center = shape.Label.Sk();
                 var pill = new SKRect(center.X - half, center.Y - 11, center.X + half, center.Y + 11);
                 fill.Color = new SKColor(39,54,73);
                 c.DrawRoundRect(pill, 7, 7, fill);
-                text.Color = active;
-                c.DrawText(link.Weight, center.X, center.Y + 4.5f, text);
+                c.DrawText(label.Blob, center.X - label.HalfWidth, center.Y + 4.5f, text);
             }
         }
         c.Restore();

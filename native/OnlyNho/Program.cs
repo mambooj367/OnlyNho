@@ -14,9 +14,11 @@ sealed class App : Application
     {
         try
         {
-            AppBuilder.Configure<App>().UsePlatformDetect().WithInterFont()
-                .With(new Win32PlatformOptions { DpiAwareness = Win32DpiAwareness.PerMonitorDpiAware })
-                .StartWithClassicDesktopLifetime(args);
+            var builder = AppBuilder.Configure<App>().UsePlatformDetect().WithInterFont();
+            if (OperatingSystem.IsLinux()) LinuxDesktop.Configure(builder, args);
+            if (OperatingSystem.IsWindows())
+                builder.With(new Win32PlatformOptions { DpiAwareness = Win32DpiAwareness.PerMonitorDpiAware });
+            builder.StartWithClassicDesktopLifetime(args);
         }
         catch (Exception ex)
         {
@@ -26,7 +28,9 @@ sealed class App : Application
                 File.WriteAllText(Path.Combine(Storage.DirectoryPath, "startup-error.txt"), ex.ToString());
             }
             catch { }
-            throw;
+            if (!OperatingSystem.IsLinux()) throw;
+            Console.Error.WriteLine(ex.Message);
+            Environment.ExitCode = 1;
         }
     }
     public override void Initialize()
@@ -39,7 +43,10 @@ sealed class App : Application
     public override void OnFrameworkInitializationCompleted()
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
-            desktop.MainWindow = new Studio(new Storage(Storage.DirectoryPath));
+            desktop.MainWindow = OperatingSystem.IsLinux() && LinuxDesktop.Bundled &&
+                (desktop.Args?.Contains("--install") == true ||
+                 Environment.ProcessPath?.EndsWith(".run", StringComparison.OrdinalIgnoreCase) == true)
+                ? new LinuxSetup() : new Studio(new Storage(Storage.DirectoryPath));
         base.OnFrameworkInitializationCompleted();
     }
 }
@@ -59,6 +66,8 @@ sealed class Studio : Window
     readonly Grid root = new() { RowDefinitions = new("66,*") };
     readonly Border header = new();
     readonly Border padFrame, networkFrame;
+    Button shortcutsButton = null!, settingsButton = null!;
+    bool showingShortcuts;
     readonly Border menu = PanelBox(new Grid(), H.Right, V.Top, 18), toast = PanelBox(new Grid(), H.Center, V.Bottom, 10);
     readonly DispatcherTimer noticeTimer = new() { Interval = TimeSpan.FromSeconds(3) };
     readonly DispatcherTimer saveTimer = new() { Interval = TimeSpan.FromMilliseconds(700) };
@@ -79,7 +88,8 @@ sealed class Studio : Window
         MinHeight = 550;
         Background = B(Bg);
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        if (Screens.Primary is { } screen)
+        // Some X11 and XWayland servers expose screens without marking a primary.
+        if ((Screens.Primary ?? Screens.All.FirstOrDefault()) is { } screen)
         {
             // Leave room for the title bar and task bar at 125–200% scale.
             double maxWidth = Math.Max(420, screen.WorkingArea.Width / screen.Scaling - 32);
@@ -108,6 +118,9 @@ sealed class Studio : Window
         { c.IsVisible = false; Grid.SetRow(c, 1); root.Children.Add(c); }
         noticeTimer.Tick += (_, _) => { noticeTimer.Stop(); Dismiss(toast); };
         Pad.Notice = Notice;
+        // Shift + wheel targets the pane under the mouse, even before a click.
+        Pad.Board.Cycle += (_, _) => { graphFocus = false; Network.CloseQuick(false); };
+        Network.Graph.Cycle += (_, _) => { graphFocus = true; Pad.CloseQuick(false); };
         Pad.Dirty = Network.Dirty = Dirty;
         saveTimer.Tick += async (_, _) => { saveTimer.Stop(); await Save(); };
         try
@@ -167,7 +180,9 @@ sealed class Studio : Window
         {
             if (e.Source is not Visual v)
                 return;
-            if (!menu.IsVisualAncestorOf(v) && menu != v)
+            // Let the trigger handle its own click before treating it as an outside press.
+            var trigger = showingShortcuts ? shortcutsButton : settingsButton;
+            if (!menu.IsVisualAncestorOf(v) && menu != v && trigger != v && !trigger.IsVisualAncestorOf(v))
                 Dismiss(menu);
             if (Pad.IsVisualAncestorOf(v))
                 graphFocus = false;
@@ -176,7 +191,7 @@ sealed class Studio : Window
         }, RoutingStrategies.Tunnel, true);
         AddHandler(KeyDownEvent, (_, e) => Keys(e, false), RoutingStrategies.Tunnel);
         AddHandler(KeyUpEvent, (_, e) => Keys(e, true), RoutingStrategies.Tunnel);
-        Deactivated += (_, _) => { graphTabHeld = focusKeyDown = false; Pad.CloseQuick(false); Dismiss(menu); };
+        Deactivated += (_, _) => { graphTabHeld = focusKeyDown = false; Pad.CloseQuick(false); Network.CloseQuick(false); Dismiss(menu); };
         Closing += async (_, e) =>
         {
             if (storage == null || closed)
@@ -210,6 +225,17 @@ sealed class Studio : Window
     }
     void Keys(KeyEventArgs e, bool up)
     {
+        if (Network.Previewing && e.Key is Key.LeftShift or Key.RightShift)
+        {
+            if (up) Network.CloseQuick(true);
+            return;
+        }
+        if (!up && Network.Previewing && e.Key is Key.Enter or Key.Escape)
+        {
+            Network.CloseQuick(e.Key == Key.Enter);
+            e.Handled = true;
+            return;
+        }
         // Tab is a regular key, so its release must be observed even if focus moved.
         if (up && e.Key is Key.Tab or Key.LeftCtrl or Key.RightCtrl)
             graphTabHeld = false;
@@ -330,8 +356,8 @@ sealed class Studio : Window
         Tip(saveStatus, T("Bản nháp trên máy", "Draft on this device"));
         var focusButton = Btn("focus", T("Toàn màn hình", "Full screen") + "   F11", () => SetFocusMode(true));
         var actions = Stack(false, 3, saveStatus, focusButton,
-            Btn("keyboard", T("Phím tắt", "Shortcuts") + "   F1", () => Options(true)),
-            Btn("gear", T("Cài đặt", "Settings"), () => Options(false)));
+            shortcutsButton = Btn("keyboard", T("Phím tắt", "Shortcuts") + "   F1", () => ToggleOptions(true)),
+            settingsButton = Btn("gear", T("Cài đặt", "Settings"), () => ToggleOptions(false)));
         var layout = new Grid { ColumnDefinitions = new("*,Auto,*"), Margin = new(18, 0) };
         var left = FitRow(Stack(false, 9, logo, Strong("OnlyNho", 19)));
         left.HorizontalAlignment = H.Left;
@@ -376,6 +402,7 @@ sealed class Studio : Window
         Network.Graph.Cancel();
         Pad.Finish();
         Pad.CloseQuick(false);
+        Network.CloseQuick(false);
         Dismiss(menu);
         graphTabHeld = false;
         tab = next;
@@ -406,8 +433,16 @@ sealed class Studio : Window
         noticeTimer.Stop();
         noticeTimer.Start();
     }
+    void ToggleOptions(bool shortcuts)
+    {
+        if (UI.Opened(menu) && showingShortcuts == shortcuts)
+            Dismiss(menu);
+        else
+            Options(shortcuts);
+    }
     void Options(bool shortcuts)
     {
+        showingShortcuts = shortcuts;
         var content = Stack(true, 13);
         content.Width = 330;
         // Fluent overlays its scrollbar on the content, including the wide hover state.
@@ -433,6 +468,7 @@ sealed class Studio : Window
             Shortcut("Ctrl + M", "Ký hiệu toán học khi gõ chữ", "Math symbols while typing");
             Shortcut("Ctrl + Enter", "Lưu ô chữ", "Apply text");
             Shortcut("Tab / Shift + Tab", "Chọn đỉnh hoặc cạnh", "Traverse graph");
+            Shortcut(T("Kéo chuột trái", "Left drag"), "Con trỏ chọn vùng", "Pointer selection");
             Shortcut("Ctrl + A", "Chọn toàn bộ đồ thị", "Select entire graph");
             Shortcut("Ctrl + Shift + A", "Chọn mọi đỉnh", "Select all vertices");
             Shortcut("Ctrl + Tab + A", "Chọn mọi cạnh", "Select all edges");
@@ -459,7 +495,18 @@ sealed class Studio : Window
             reduce.IsCheckedChanged += (_, _) => { Reduced = reduce.IsChecked == true; Dirty(); };
             content.Children.Add(reduce);
             content.Children.Add(new Border { Height = 1, Background = B(Line) });
-            content.Children.Add(Strong("OnlyNho    3.1.0", 14));
+            content.Children.Add(Strong(OperatingSystem.IsLinux() ? "OnlyNho    3.1.1 Linux Preview" : "OnlyNho    3.1.1", 14));
+            if (OperatingSystem.IsLinux() && LinuxDesktop.Bundled)
+            {
+                string title = T("Quản lý cài đặt Linux", "Manage Linux installation");
+                content.Children.Add(Btn("download", title, async () =>
+                {
+                    if (!OperatingSystem.IsLinux()) return;
+                    Dismiss(menu);
+                    try { await new LinuxSetup { WindowStartupLocation = WindowStartupLocation.CenterOwner }.ShowDialog(this); }
+                    catch { Notice(T("Không thể mở bộ cài.", "Cannot open setup.")); }
+                }, false, title));
+            }
             content.Children.Add(Label(T("Cập nhật thủ công.", "Updates are manual.")));
             content.Children.Add(Btn("book", "Licenses", async () =>
             {
@@ -468,8 +515,8 @@ sealed class Studio : Window
                 var dialog = new Window
                 {
                     Title = T("Giấy phép thư viện", "Licenses"),
-                    Width = 650,
-                    Height = 525,
+                    Width = Math.Min(650, Bounds.Width),
+                    Height = Math.Min(525, Bounds.Height),
                     WindowStartupLocation = WindowStartupLocation.CenterOwner,
                     Content = new TextBox { Text = reader.ReadToEnd(), IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, FontSize = 12 }
                 };

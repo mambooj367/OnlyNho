@@ -3,13 +3,18 @@
     <OutputType>WinExe</OutputType>
     <AssemblyName>OnlyNho</AssemblyName>
     <RootNamespace>OnlyNho</RootNamespace>
-    <Version>3.1.0</Version>
+    <Version>3.1.1</Version>
     <ApplicationIcon>Assets/app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'linux-x64'">
+    <NuGetLockFilePath>packages.linux-x64.lock.json</NuGetLockFilePath>
+    <DefineConstants Condition="'$(PublishSingleFile)' == 'true' and '$(SelfContained)' == 'true'">$(DefineConstants);LINUX_PACKAGE</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <AvaloniaResource Include="Assets/**" />
+    <AvaloniaResource Remove="Assets/Fonts/DejaVuSansMono.ttf;Assets/Fonts/DejaVuSerif.ttf" Condition="'$(RuntimeIdentifier)' == 'win-x64'" />
     <PackageReference Include="Avalonia.Desktop" Version="$(AvaloniaVersion)" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="$(AvaloniaVersion)" />
     <PackageReference Include="Avalonia.Fonts.Inter" Version="$(AvaloniaVersion)" />

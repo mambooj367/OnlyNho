@@ -237,6 +237,18 @@ static class Ink
         var b = item.Box.Sk();
         var canvas = recorder.BeginRecording(b);
         canvas.ClipRect(b);
+        // A board from another OS can have narrower glyph metrics. Keep the
+        // original box and line breaks instead of wrapping off its bottom.
+        if (OperatingSystem.IsLinux() && item.FontFamily is "Arial" or "Georgia" or "Consolas")
+        {
+            var natural = LayoutText(item, null);
+            if (natural.Width > item.Width || natural.Height > item.Height)
+            {
+                float scale = (float)Math.Min(item.Width / natural.Width, item.Height / natural.Height);
+                canvas.Scale(scale, scale, b.Left, b.Top);
+                item = item with { Width = natural.Width, Height = natural.Height };
+            }
+        }
         LayoutText(item, canvas);
         return recorder.EndRecording();
     }
@@ -254,10 +266,15 @@ static class Ink
     static Size LayoutText(Item item, SKCanvas? canvas)
     {
         var font = item.FontFamily ?? "Inter";
-        if (!OperatingSystem.IsWindows() && font == "Consolas")
-            font = "monospace";
-        using var fallback = font == "Inter" ? null : SKTypeface.FromFamilyName(font);
-        var face = fallback ?? Inter.Value;
+        using var fallback = font == "Inter" || OperatingSystem.IsLinux() ? null :
+            SKTypeface.FromFamilyName(!OperatingSystem.IsWindows() && font == "Consolas" ? "monospace" : font);
+        var face = fallback ?? font switch
+        {
+            "Consolas" => Mono.Value,
+            "Georgia" => Serif.Value,
+            "Arial" => SymbolFace.Value,
+            _ => Inter.Value
+        };
         using var paint = new SKPaint { Typeface = face, TextSize = item.Size, IsAntialias = true, SubpixelText = true };
         var metrics = paint.FontMetrics;
         bool usingSymbols = false;
@@ -297,9 +314,12 @@ static class Ink
         return new Size(8 + Math.Ceiling(Math.Max(width, item.Size * .5)),
             8 + Math.Ceiling(line + metrics.Descent - metrics.Ascent));
     }
-    internal static readonly Lazy<SKTypeface> SymbolFace = new(() =>
+    internal static readonly Lazy<SKTypeface> SymbolFace = Embedded("DejaVuSans");
+    static readonly Lazy<SKTypeface> Mono = Embedded("DejaVuSansMono");
+    static readonly Lazy<SKTypeface> Serif = Embedded("DejaVuSerif");
+    static Lazy<SKTypeface> Embedded(string name) => new(() =>
     {
-        using var stream = Asset("Fonts/DejaVuSans.ttf");
+        using var stream = Asset("Fonts/" + name + ".ttf");
         return SKTypeface.FromStream(stream);
     });
     static readonly Lazy<SKTypeface> Inter = new(() => TypefaceInter("Regular"));

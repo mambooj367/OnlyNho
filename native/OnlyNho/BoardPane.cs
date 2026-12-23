@@ -138,65 +138,12 @@ sealed class BoardPane : Grid
         rowGrid.Children.Add(actions);
         header.Child = rowGrid;
     }
-    // Both selectors preview the same tool, without committing until Shift is released.
-    sealed class ToolStrip(bool vertical, bool expanded) : Grid
+    static ToolInfo Describe(int i)
     {
-        readonly TranslateTransform marker = new();
-        readonly Dictionary<int, (Button Button, double Offset)> buttons = [];
-        int selected = -1;
-        public void Build(IEnumerable<int> order, Action<int> select, int initial)
-        {
-            double width = expanded ? 86 : 36;
-            var row = Stack(vertical, 3);
-            double offset = 0;
-            foreach (int i in order)
-            {
-                if (!vertical && i == 0)
-                {
-                    row.Children.Add(Rule());
-                    offset += 14;
-                }
-                string name = i == 6 ? T("Tạo bảng", "Table") : ToolName(i);
-                var button = Btn("", name + (i < 4 ? $"   Shift + {i + 1}" : ""), () => select(i));
-                button.Width = width;
-                button.Padding = new(0);
-                button.Resources["ButtonBackgroundPointerOver"] = B("#14FFFFFF");
-                buttons.Add(i, (button, offset));
-                row.Children.Add(button);
-                offset += (vertical ? 36 : width) + 3;
-            }
-            Children.Add(new Border
-            {
-                Width = width, Height = 36, Background = B(Highlight), CornerRadius = new(9),
-                HorizontalAlignment = H.Left, VerticalAlignment = V.Top, RenderTransform = marker
-            });
-            Children.Add(row);
-            HighlightTool(initial);
-        }
-        public void HighlightTool(int index)
-        {
-            if (index == selected)
-                return;
-            var offset = buttons[index].Offset;
-            if (selected < 0)
-            {
-                if (vertical) marker.Y = offset;
-                else marker.X = offset;
-            }
-            else
-                SlideTo(marker, offset, vertical);
-            string[] labels = [T("Bút", "Pen"), T("Tẩy", "Erase"), T("Chọn", "Select"),
-                T("Chữ", "Text"), T("Kéo", "Pan"), T("Kẻ", "Line"), T("Bảng", "Table")];
-            foreach (var (i, entry) in buttons)
-            {
-                if (selected >= 0 && i != selected && i != index)
-                    continue;
-                string color = i == index ? Primary : Muted;
-                var icon = Glyph(i == 6 ? "table" : icons[i], color, 19);
-                entry.Button.Content = expanded ? Stack(false, 7, icon, Strong(labels[i], 12.5, color)) : icon;
-            }
-            selected = index;
-        }
+        string[] labels = [T("Bút", "Pen"), T("Tẩy", "Erase"), T("Chọn", "Select"),
+            T("Chữ", "Text"), T("Kéo", "Pan"), T("Kẻ", "Line"), T("Bảng", "Table")];
+        string name = i == 6 ? T("Tạo bảng", "Table") : ToolName(i);
+        return new(i == 6 ? "table" : icons[i], labels[i], name + (i < 4 ? $"   Shift + {i + 1}" : ""));
     }
     ToolStrip? dock;
     (bool Expanded, bool English) dockStyle;
@@ -209,7 +156,7 @@ sealed class BoardPane : Grid
             return;
         }
         dockStyle = (expanded, English);
-        dock = new ToolStrip(false, expanded);
+        dock = new ToolStrip(false, expanded, Describe, dividerBefore: 0);
         dock.Build([2, 4, 0, 1, 5, 3, 6], i =>
         {
             CloseQuick(false);
@@ -250,7 +197,8 @@ sealed class BoardPane : Grid
             EmptyState();
             force = true;
         }
-        filename.Text = b.FileName == "whiteboard" ? T("Bảng vẽ", "Whiteboard") : b.FileName;
+        filename.Text = b.FileName != "whiteboard" ? b.FileName :
+            size == 2 ? T("Bảng", "Board") : T("Bảng vẽ", "Whiteboard");
         filename.MaxWidth = size switch { 2 => 42, 3 => 92, _ => 180 };
         filename.TextTrimming = TextTrimming.CharacterEllipsis;
         filename.TextWrapping = TextWrapping.NoWrap;
@@ -381,7 +329,10 @@ sealed class BoardPane : Grid
                 }
                 fontSize.KeyDown += (_, e) => { if (e.Key == Key.Enter) { ApplySize(); (editor as Control ?? b).Focus(); e.Handled = true; } };
                 fontSize.LostFocus += (_, _) => { if (fontSize.IsAttachedToVisualTree() && fontSize.Text != single.Size.ToString()) ApplySize(); };
-                context.Children.Add(Choices(Document.Fonts, single.FontFamily ?? "Inter", s => Format(i => i with { FontFamily = s })));
+                var names = MathSymbols.FontLabels;
+                int current = Array.IndexOf(Document.Fonts, single.FontFamily ?? "Inter");
+                context.Children.Add(Choices(names, names[current], label =>
+                    Format(i => i with { FontFamily = Document.Fonts[Array.IndexOf(names, label)] })));
                 context.Children.Add(fontSize);
                 context.Children.Add(Label("px"));
                 if (editor != null)
@@ -515,7 +466,7 @@ sealed class BoardPane : Grid
         if (!Opened(quick))
         {
             nextTool = Math.Min((int)Board.Mode, 3);
-            var menu = new ToolStrip(true, false);
+            var menu = new ToolStrip(true, false, Describe);
             menu.Build(QuickTools, i => { nextTool = i; CloseQuick(true); }, nextTool);
             quick.Child = menu;
             quick.Margin = new(Math.Clamp(p.X + 12, 2, Math.Max(2, Board.Bounds.Width - 50)),

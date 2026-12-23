@@ -7,6 +7,7 @@ sealed class GraphPane : Grid
     public readonly Graph Graph = new();
     readonly Border header = Band(new Grid(), true), footer = Band(new Grid(), false);
     readonly Border tools = PanelBox(new Grid(), H.Center, V.Top), palette = PanelBox(new Grid(), H.Center, V.Bottom),
+        quick = PanelBox(new Grid(), H.Left, V.Top),
         data = PanelBox(new Grid(), H.Right, V.Center, 16);
     readonly TextBlock zoomValue = Strong("100%", 12), summary = Label(""), instruction = Label("");
     bool focusMode;
@@ -30,7 +31,7 @@ sealed class GraphPane : Grid
         Height = 170,
         Padding = new(10),
         CornerRadius = new(8),
-        FontFamily = new FontFamily("Consolas, monospace"),
+        FontFamily = OperatingSystem.IsLinux() ? MathSymbols.EditorFont("Consolas") : new FontFamily("Consolas, monospace"),
         FontSize = 13,
         Foreground = B(TextColor),
         Background = B(Bg),
@@ -59,7 +60,7 @@ sealed class GraphPane : Grid
         Children.Add(header);
         Grid.SetRow(footer, 3);
         Children.Add(footer);
-        foreach (var c in new Control[] { Graph, hint, tools, palette, data })
+        foreach (var c in new Control[] { Graph, hint, tools, palette, data, quick })
         {
             // Reserve space below the edge list without resizing the graph itself.
             Grid.SetRow(c, c == palette ? 2 : 1);
@@ -70,7 +71,15 @@ sealed class GraphPane : Grid
         hint.HorizontalAlignment = H.Center;
         hint.Margin = new(14, 0);
         hint.IsHitTestVisible = false;
-        palette.IsVisible = data.IsVisible = false;
+        quick.IsVisible = palette.IsVisible = data.IsVisible = false;
+        Graph.Cycle = Cycle;
+        Graph.AddHandler(PointerPressedEvent, (_, _) => CloseQuick(false), handledEventsToo: true);
+        quick.PointerWheelChanged += (_, e) =>
+        {
+            if (!Shift(e.KeyModifiers) || e.Delta.Y == 0) return;
+            Cycle(e.GetPosition(Graph), -Math.Sign(e.Delta.Y));
+            e.Handled = true;
+        };
         tools.Margin = new(8, 14, 8, 0);
         palette.Margin = new(8, 0, 8, 12);
 
@@ -173,7 +182,7 @@ sealed class GraphPane : Grid
         }
         root.Text = Graph.Model.Root;
         Graph.Clear();
-        Graph.Choose(GraphMode.Move);
+        Graph.Choose(Graph.Mode == GraphMode.Pointer ? GraphMode.Pointer : GraphMode.Move);
     }
     void Lock(bool locked)
     {
@@ -201,16 +210,16 @@ sealed class GraphPane : Grid
         string counts = English ? $"{Graph.VertexCount} nodes · {Graph.EdgeCount} edges" : $"{Graph.VertexCount} đỉnh · {Graph.EdgeCount} cạnh";
         int size = Bounds.Width switch { < 380 => 0, < 560 => 1, < 920 => 2, _ => 3 };
         summary.Text = English ? $"{g.Nodes.Count} nodes   ·   {g.Edges.Count} edges" : $"{g.Nodes.Count} đỉnh   ·   {g.Edges.Count} cạnh";
-        string[] modes = [T("Di chuyển", "Move"), T("Thêm đỉnh", "Add vertex"), T("Nối cạnh", "Connect"), T("Xóa", "Delete")];
         instruction.Text = Graph.Count > 1 ? T("Đã chọn ", "Selected ") + counts : Graph.Mode switch
         {
+            GraphMode.Pointer => T("Kéo để chọn vùng  ·  Chuột giữa để di chuyển", "Drag to select  ·  Middle mouse to pan"),
             GraphMode.Vertex => T("Nhấp vào vùng trống để thêm đỉnh", "Click empty space to add a vertex"),
             GraphMode.Edge when Graph.From != null => T("Chọn đỉnh đích", "Pick an end vertex"),
             GraphMode.Edge => T("Chọn đỉnh bắt đầu", "Pick a start vertex"),
             GraphMode.Delete => T("Chọn đỉnh hoặc cạnh cần xóa", "Pick a vertex or an edge to delete"),
             _ when Graph.Vertex != null => T("Nhấn L để khóa hoặc mở khóa đỉnh", "Press L to toggle vertex lock"),
             _ when Graph.Edge != null => T("Nhấn Delete để xóa cạnh", "Press Delete to remove edge"),
-            _ => T("Kéo để di chuyển  ·  Ctrl + nhấp để chọn nhiều", "Drag to move  ·  Ctrl + click to multi-select")
+            _ => T("Kéo nền để chọn vùng  ·  Chuột giữa để di chuyển", "Drag background to select  ·  Middle mouse to pan")
         };
         if (showPalette) RefreshPalette(size, counts);
         else if (paletteKey != null)
@@ -250,14 +259,13 @@ sealed class GraphPane : Grid
         var caption = FitRow(info);
         caption.HorizontalAlignment = H.Left;
         header.Child = Ends(caption, actions);
-        string[] icons = ["move", "plus", "connect", "trash"];
-        var controls = Stack(false, 3);
-        for (int k = 0; k < 4; k++)
+        dock = new ToolStrip(false, size == 3, Describe, 114, Gold, Bg);
+        dock.Build(order, i =>
         {
-            int i = k;
-            controls.Children.Add(Btn(icons[i], modes[i], () => Graph.Choose((GraphMode)i), (int)Graph.Mode == i,
-                size == 3 ? modes[i] : null, Gold));
-        }
+            CloseQuick(false);
+            Graph.Choose((GraphMode)i);
+        }, nextTool ?? (int)Graph.Mode);
+        var controls = Stack(false, 3, dock);
         var color = Btn("palette", T("Màu của phần tử", "Element color"), () =>
         {
             showPalette = !showPalette;
@@ -290,7 +298,7 @@ sealed class GraphPane : Grid
             tip.Children.Add(instruction);
         }
         else if (!focusMode)
-            tip.Children.Add(Label(modes[(int)Graph.Mode]));
+            tip.Children.Add(Label(Describe((int)Graph.Mode).Caption));
         var left = FitRow(tip);
         left.HorizontalAlignment = H.Left;
         footer.Child = Ends(left, zoom);
@@ -324,6 +332,50 @@ sealed class GraphPane : Grid
         label.HorizontalAlignment = H.Center;
         palette.Child = size < 2 ? Col(label, FitRow(colors)) : FitRow(Row(label, colors));
         if (!Opened(palette)) Reveal(palette, 6);
+    }
+    static readonly int[] order = [(int)GraphMode.Pointer, (int)GraphMode.Move,
+        (int)GraphMode.Vertex, (int)GraphMode.Edge, (int)GraphMode.Delete];
+    static ToolInfo Describe(int index)
+    {
+        var (icon, name) = (GraphMode)index switch
+        {
+            GraphMode.Pointer => ("select", T("Con trỏ", "Pointer")),
+            GraphMode.Move => ("move", T("Di chuyển", "Move")),
+            GraphMode.Vertex => ("plus", T("Thêm đỉnh", "Add vertex")),
+            GraphMode.Edge => ("connect", T("Nối cạnh", "Connect")),
+            _ => ("trash", T("Xóa", "Delete"))
+        };
+        return new(icon, name, name);
+    }
+    ToolStrip? dock;
+    int? nextTool;
+    public bool Previewing => nextTool.HasValue;
+    void Cycle(P at, int direction)
+    {
+        if (nextTool == null)
+        {
+            Graph.Focus();
+            nextTool = (int)Graph.Mode;
+            var menu = new ToolStrip(true, false, Describe, highlight: Gold, active: Bg);
+            menu.Build(order, i => { nextTool = i; CloseQuick(true); }, nextTool.Value);
+            quick.Child = menu;
+            quick.Margin = new(Math.Clamp(at.X + 12, 2, Math.Max(2, Graph.Bounds.Width - 50)),
+                Math.Clamp(at.Y - 16, 2, Math.Max(2, Graph.Bounds.Height - 206)), 0, 0);
+            Reveal(quick, 5);
+        }
+        int index = Array.IndexOf(order, nextTool.Value);
+        int choice = order[(index + direction + order.Length) % order.Length];
+        nextTool = choice;
+        ((ToolStrip)quick.Child!).HighlightTool(choice);
+        dock?.HighlightTool(choice);
+    }
+    public void CloseQuick(bool apply)
+    {
+        if (nextTool is not int choice) return;
+        nextTool = null;
+        Dismiss(quick);
+        if (apply) Graph.Choose((GraphMode)choice);
+        dock?.HighlightTool((int)Graph.Mode);
     }
     public bool KeyEvent(Key key, KeyModifiers mods = 0, bool tabHeld = false)
     {

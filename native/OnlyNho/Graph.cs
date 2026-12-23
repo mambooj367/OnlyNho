@@ -60,13 +60,37 @@ sealed class Graph : Surface
     protected override P AnchorFor(P p) => (p - Center) / Scale + new P(380, 240);
     P start, origin;
     string? pin;
-    bool pan, dragged;
+    // Each grab owns its own position. The compositor can use mouse events
+    // received since the UI captured the frame without touching the live model.
+    sealed class DragPoint
+    {
+        readonly System.Threading.Lock gate = new();
+        P position;
+        public P Position
+        {
+            get { lock (gate) return position; }
+            set { lock (gate) position = value; }
+        }
+    }
+    DragPoint? grab;
+    // Render the current sample immediately. Only the solver runs once per frame.
+    // Retain a final delta if mouse-up arrives before that frame.
+    string? driven;
+    P dragDelta;
+    bool pan, boxing, additive;
+    Rect? box;
+    public Action<P, int> Cycle = (_, _) => { };
+    protected override bool Wheel(P at, double delta, KeyModifiers mods)
+    {
+        if (!Shift(mods) || Ctrl(mods)) return false;
+        Cycle(at, -Math.Sign(delta));
+        return true;
+    }
     protected override bool Panning => pan;
     protected override double PanDecay => Held ? 14 : 24;
     bool queued;
     TimeSpan? previousFrame;
-    double accumulated;
-    int quiet, frames;
+    double quiet, frames;
     public Graph()
     {
         Model.Parse(GraphModel.Example);
@@ -78,43 +102,52 @@ sealed class Graph : Surface
             Model.Nodes[key] = node with { Position = layout[int.Parse(key) - 1] };
         AttachedToVisualTree += (_, _) => Wake();
     }
-    // Integrate at a constant rate independently of the display refresh rate.
+    // Integrate every display frame, subdividing long frames for stability.
     // Only request a frame while the free layout still has work to do.
     public void Wake()
     {
         quiet = frames = 0;
-        if (queued || !IsEffectivelyVisible || TopLevel.GetTopLevel(this) is not { } root ||
+        if (queued) return;
+        if (!IsEffectivelyVisible || TopLevel.GetTopLevel(this) is not { } root ||
             Model.Nodes.Values.All(v => v.Locked))
+        {
+            ClearDrive();
             return;
+        }
         previousFrame = null;
-        accumulated = 0;
         queued = true;
         root.RequestAnimationFrame(Advance);
+    }
+    void ClearDrive()
+    {
+        driven = null;
+        dragDelta = default;
     }
     void Advance(TimeSpan now)
     {
         queued = false;
         if (!IsEffectivelyVisible || TopLevel.GetTopLevel(this) is not { } root ||
             Model.Nodes.Values.All(v => v.Locked))
-            return;
-        const double step = 1000.0 / 60;
-        accumulated += previousFrame is { } prior ? Math.Clamp((now - prior).TotalMilliseconds, 0, 3 * step) : step;
-        previousFrame = now;
-        bool changed = false;
-        while (accumulated >= step)
         {
-            accumulated -= step;
-            quiet = Model.Tick(pin) < .15 && pin == null ? quiet + 1 : 0;
-            changed = true;
-            if (quiet >= 20 || ++frames > 520)
+            ClearDrive();
+            return;
+        }
+        double elapsed = previousFrame is { } prior
+            ? Math.Clamp((now - prior).TotalSeconds * 60, 0, 2) : 1;
+        previousFrame = now;
+        if (elapsed > 0 && !boxing)
+        {
+            var speed = Model.Tick(pin ?? driven, elapsed, dragDelta);
+            ClearDrive();
+            quiet = speed < .15 ? quiet + elapsed : 0;
+            frames += elapsed;
+            InvalidateVisual();
+            if (quiet >= 20 || frames >= 520)
             {
-                InvalidateVisual();
                 Change();
                 return;
             }
         }
-        if (changed)
-            InvalidateVisual();
         queued = true;
         root.RequestAnimationFrame(Advance);
     }
@@ -222,53 +255,77 @@ sealed class Graph : Surface
             From = null;
         Refresh();
     }
+    (Node? Node, Edge? Edge) Hit(P p)
+    {
+        Node? hit = null;
+        foreach (var node in Model.Nodes.Values)
+            if (Len(DisplayPosition(node.Label) - p) < 24) hit = node;
+        return (hit, hit == null ? Model.Edges.LastOrDefault(e => Shape(e).Hit(p, 15)) : null);
+    }
+    void Toggle(Node? hit, Edge? edge)
+    {
+        From = null;
+        if (hit is { } node && !vertices.Add(node.Label)) vertices.Remove(node.Label);
+        if (edge != null && !edges.Add(edge)) edges.Remove(edge);
+    }
     protected override void Start(P at, bool middle, KeyModifiers mods, int clicks)
     {
         start = at;
-        var p = Actual.World(at);
-        Node? hit = middle ? null : Model.Nodes.Values.LastOrDefault(v => Len(DisplayPosition(v.Label) - p) < 24);
-        Edge? edge = middle || hit != null ? null : Model.Edges.LastOrDefault(e => Shape(e).Hit(p, 15));
-        if (!middle && Ctrl(mods))
+        if (middle)
         {
-            From = null;
-            if (hit != null && !vertices.Add(hit.Label)) vertices.Remove(hit.Label);
-            if (edge != null && !edges.Add(edge)) edges.Remove(edge);
+            pan = true;
+            origin = new(View.X, View.Y);
+            return;
+        }
+        var p = Actual.World(at);
+        var (hit, edge) = Mode == GraphMode.Pointer ? (null, null) : Hit(p);
+        if (Mode == GraphMode.Pointer || (Mode == GraphMode.Move && hit == null && edge == null))
+        {
+            boxing = true;
+            additive = Ctrl(mods);
+            return;
+        }
+        if (Ctrl(mods))
+        {
+            Toggle(hit, edge);
             Refresh();
             return;
         }
-        if (!middle && Mode == GraphMode.Vertex && hit == null && edge == null)
+        if (Mode == GraphMode.Vertex && hit == null && edge == null)
         { Add(p); return; }
-        if (!middle)
+        SelectOnly(hit?.Label, edge);
+        if (Mode is GraphMode.Delete or GraphMode.Edge)
+        { ActivateSelection(); return; }
+        if (Mode == GraphMode.Move && hit is { } node)
         {
-            SelectOnly(hit?.Label, edge);
-            if (Mode is GraphMode.Delete or GraphMode.Edge)
-            { ActivateSelection(); return; }
-        }
-        if (Mode == GraphMode.Move || middle)
-        {
-            if (hit != null)
-            {
-                if (clicks == 2)
-                { LockSelected(!hit.Locked); return; }
-                dragged = false;
-                pin = hit.Label;
-                origin = DisplayPosition(hit.Label);
-            }
-            else if (edge == null)
-            { pan = true; origin = new(View.X, View.Y); if (middle) return; }
+            if (clicks == 2)
+            { LockSelected(!node.Locked); return; }
+            pin = node.Label;
+            ClearDrive();
+            origin = DisplayPosition(pin);
         }
         Refresh();
     }
     protected override void Move(P at, KeyModifiers mods)
     {
-        if (pin != null && Model.Nodes.ContainsKey(pin))
+        if (boxing)
         {
-            if (at == start && !dragged) return;
-            dragged = true;
-            starts?.Remove(pin);
-            Model.Nodes[pin] = Model.Nodes[pin] with { Position = Model.Bound(origin + (at - start) / Actual.Scale), Velocity = default };
-            Wake();
+            box = Len(at - start) < 3 ? null : new Rect(start, at).Normalize();
             InvalidateVisual();
+        }
+        else if (pin != null && Model.Nodes.TryGetValue(pin, out var node))
+        {
+            if (at == start && grab == null) return;
+            var next = Model.Bound(origin + (at - start) / Actual.Scale);
+            var delta = next - (grab == null ? origin : node.Position);
+            if (delta == default) return;
+            starts?.Remove(pin);
+            (grab ??= new DragPoint()).Position = next;
+            Model.Nodes[pin] = node with { Position = next, Velocity = default };
+            driven = pin;
+            dragDelta += delta;
+            InvalidateVisual();
+            Wake();
         }
         else if (pan)
         {
@@ -278,27 +335,56 @@ sealed class Graph : Surface
     }
     protected override void Stop(P at, KeyModifiers mods, bool cancel)
     {
+        if (boxing)
+        {
+            boxing = false;
+            box = null;
+            if (!cancel && Len(at - start) < 3)
+            {
+                var (hit, edge) = Hit(Actual.World(start));
+                if (additive) Toggle(hit, edge);
+                else SelectOnly(hit?.Label, edge);
+                Refresh();
+            }
+            else if (!cancel)
+            {
+                if (!additive) Clear();
+                var camera = Actual;
+                var area = new Rect(camera.World(start), camera.World(at)).Normalize();
+                foreach (var id in Model.Nodes.Keys)
+                    if (area.Contains(DisplayPosition(id))) vertices.Add(id);
+                foreach (var edge in Model.Edges)
+                    if (area.Contains(Shape(edge).Label)) edges.Add(edge);
+                Refresh();
+            }
+            else InvalidateVisual();
+            return;
+        }
         if (!cancel && (pin != null || pan))
             Move(at, mods);
+        if (grab != null) Wake();
         pin = null;
+        grab = null;
         pan = false;
         Change();
     }
+    static readonly SKColor active = SKColor.Parse(Gold), paper = SKColor.Parse(GraphPaper), dark = SKColor.Parse(Bg);
     readonly GraphLayer layer = new();
-    GraphLink[] lastLinks = [];
+    GraphConnection[] lastLinks = [];
     // Never mutate arrays already handed off to Avalonia's render thread.
-    GraphLink[] CaptureLinks()
+    GraphConnection[] CaptureLinks()
     {
-        var result = lastLinks.Length == Model.Edges.Count ? lastLinks : new GraphLink[Model.Edges.Count];
+        var endpoints = Model.Endpoints;
+        var result = lastLinks.Length == Model.Edges.Count ? lastLinks : new GraphConnection[Model.Edges.Count];
         for (int i = 0; i < result.Length; ++i)
         {
             var edge = Model.Edges[i];
-            var next = new GraphLink(DisplayPosition(edge.A), DisplayPosition(edge.B), edge.Bend,
+            var next = new GraphConnection(endpoints[i].A, endpoints[i].B, edge.Bend,
                 edge.A == edge.B ? edge.Loop : -1, edge.Tone, edge.Weight, edges.Contains(edge));
             if (result == lastLinks)
             {
                 if (result[i] == next) continue;
-                result = (GraphLink[])lastLinks.Clone();
+                result = (GraphConnection[])lastLinks.Clone();
             }
             result[i] = next;
         }
@@ -308,32 +394,35 @@ sealed class Graph : Surface
     {
         var size = Bounds.Size;
         var v = Actual;
-        var nodes = Model.Nodes.Values.Select(n => (node: n, pos: DisplayPosition(n.Label), active: vertices.Contains(n.Label) || n.Label == From)).ToArray();
+        var nodes = new GraphVertex[Model.Nodes.Count];
+        var live = grab;
+        int i = 0, held = -1;
+        foreach (var n in Model.Nodes.Values)
+        {
+            if (live != null && n.Label == pin) held = i;
+            nodes[i++] = new GraphVertex(n.Label, n.Tone, n.Locked, starts == null ? n.Position : DisplayPosition(n.Label),
+                vertices.Contains(n.Label) || n.Label == From);
+        }
         var links = CaptureLinks();
+        var selection = box;
         bool directed = Model.Directed, zooming = Zooming;
         return c =>
         {
-            layer.Paint(c, size, v, links, directed, zooming);
+            // This vertex buffer belongs only to this render operation. Both
+            // the edges and the circle use the same late sample.
+            if (held >= 0 && live != null)
+                nodes[held] = nodes[held] with { Position = live.Position };
+            layer.Paint(c, size, v, nodes, links, directed, zooming);
             c.Save();
             c.Translate((float)v.X, (float)v.Y);
             c.Scale((float)v.Scale);
             using var pen = Ink.Pen(SKColors.White, 2);
             using var fill = new SKPaint { IsAntialias = true };
-            using var text = new SKPaint
+            using var text = new SKPaint { IsAntialias = true };
+            foreach (var node in nodes)
             {
-                Typeface = Ink.InterBold.Value,
-                IsAntialias = true,
-                TextAlign = SKTextAlign.Center,
-                FakeBoldText = false,
-                TextSize = 13,
-                Color = SKColors.White,
-                SubpixelText = true
-            };
-            var active = SKColor.Parse(Gold);
-            var paper = SKColor.Parse(GraphPaper);
-            var dark = SKColor.Parse(Bg);
-            foreach (var (node, pos, selected) in nodes)
-            {
+                var pos = node.Position;
+                bool selected = node.Active;
                 var point = v.Screen(pos);
                 double margin = 32*v.Scale;
                 if (point.X < -margin || point.Y < -margin || point.X > size.Width + margin || point.Y > size.Height + margin)
@@ -363,12 +452,20 @@ sealed class Graph : Surface
                 }
                 text.Color = selected && tone.Red * .3 + tone.Green * .59 + tone.Blue * .11 > 144
                     ? dark : SKColors.White;
-                text.TextSize = 16;
-                if (node.Label.Length > 2)
-                    text.TextSize *= Math.Min(1, 35 / Math.Max(1, text.MeasureText(node.Label)));
-                c.DrawText(node.Label, p.X, p.Y + text.TextSize * .35f, text);
+                var label = layer.GetLabel(node.Label, true);
+                c.DrawText(label.Blob, p.X - label.HalfWidth, p.Y + label.Size * .35f, text);
             }
             c.Restore();
+            if (selection is { } rect)
+            {
+                fill.Color = active.WithAlpha(32);
+                c.DrawRect(rect.Sk(), fill);
+                pen.Color = active;
+                pen.StrokeWidth = 1.4f;
+                using var dash = SKPathEffect.CreateDash([6, 4], 0);
+                pen.PathEffect = dash;
+                c.DrawRect(rect.Sk(), pen);
+            }
         };
     }
 }
